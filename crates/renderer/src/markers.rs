@@ -326,9 +326,10 @@ mod tests {
         let start = std::time::Instant::now();
         let mesh = build_mesh(&points, &vp.affine(), 0.0, &MapStyle::default());
         let elapsed = start.elapsed();
-        // 2500 points per glyph; the two quads contribute 4 vertices each and
-        // the two triangles 3, so 2500 * (4 + 4 + 3 + 3).
-        assert_eq!(mesh.vertices.len(), 35_000);
+        // 2000 points per glyph; the two quads contribute 4 vertices each,
+        // the two triangles 3, and the pentagon 5, so
+        // 2000 * (4 + 4 + 3 + 3 + 5).
+        assert_eq!(mesh.vertices.len(), 38_000);
         assert!(
             elapsed < std::time::Duration::from_millis(100),
             "10k-point mesh build took {elapsed:?} (budget 100ms)"

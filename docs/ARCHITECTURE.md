@@ -12,6 +12,7 @@ flowchart LR
     subgraph Sources["Live ingest sources"]
         GDELT["GDELT: attention + events"]
         ACLED["ACLED: authorized event data"]
+        UCDP["UCDP GED: token-gated conflict events"]
         NOAA["NOAA/NWS: official alerts"]
         IODA["IODA: outage events"]
         BSKY["Bluesky: aggregate chatter"]
@@ -49,7 +50,8 @@ flowchart LR
 ~~~
 
 The desktop enables all live-source feature paths by default. Keyless sources
-can start immediately; ACLED requires authorized OAuth credentials, Telegram
+can start immediately; ACLED requires authorized OAuth credentials, UCDP GED
+requires its free personal access token, Telegram
 requires a pre-created local MTProto session, and Daily Events needs
 GEMINI_API_KEY only when the user requests a digest. The keyless Media page
 queries GDELT and Bluesky only after an explicit search; its Telegram leg is
@@ -89,7 +91,8 @@ switches to fixtures when a source is unavailable.
 
 The ingest worker keeps cached data visible if a request fails. GDELT runs on
 its feed cadence; NOAA every 10 minutes; IODA and Telegram every 15 minutes;
-ACLED every 12 hours; Bluesky continuously accumulates and drains completed
+ACLED every 12 hours; UCDP every 24 hours; Bluesky continuously accumulates
+and drains completed
 five-minute windows. Media lookup has no background cadence.
 
 ## Data flow and evidence boundaries
@@ -178,6 +181,7 @@ contract and the ACLED public-serving guard.
 | crates/source-fixtures | Deterministic test fixtures and generator. It is never linked into the production desktop path. |
 | crates/source-gdelt | GDELT DOC attention and Events dump client, normalization, cadence, rate limiting, and backoff. |
 | crates/source-acled | Authorized ACLED OAuth adapter; never stores ACLED notes. |
+| crates/source-ucdp | Token-gated UCDP GED adapter; openly licensed for research reuse with attribution. |
 | crates/source-noaa | NOAA/NWS active alerts adapter; usable polygon alerts only. |
 | crates/source-ioda | Keyless IODA outage adapter with country-precision severity. |
 | crates/chatter | Pure aggregate-before-storage place/topic matching and completed-window accumulation. |

@@ -471,6 +471,30 @@ impl ChannelSweep {
 /// The additions above deepen Europe and the Middle East rather than closing
 /// those.
 ///
+/// 2026-09-12 pass (Amazon + Congo targeted, verified live via
+/// `t.me/s/<handle>`): added `actualitecd` — the only candidate of ~30 that
+/// cleared the bar. Honest finding: **Telegram coverage of these regions is
+/// genuinely thin.** Recorded for the next pass, same "preview off" rule as
+/// `GeoConfirmed` (revisit from inside a live session, which can read
+/// channels the web preview hides):
+/// - **DRC/Great Lakes:** `rfi_afrique`, `radio_okapi`, `KivuSecurityTracker`,
+///   `congopresse`, `kinshasa_news`, `goma_actu`, `bunia_actu`, `lepotentiel`,
+///   `CongoDRC`, `RDC_actu`, `kivu_actu`, `alertcongo`, `africa_news`,
+///   `africanewschannel`, `france24_afrique`, `f24_afrique`,
+///   `africaconfidential`.
+/// - **Amazon/Brazil:** `amazoniareal`, `mongabay_br`, `infoamazonia`,
+///   `agencia_publica`, `reporterbrasil`, `oeco`, `interceptbrasil`,
+///   `sumauma`, `AmazoniaLatitude`, `brazil247`, `amazon_watch`,
+///   `DWportugues`, `euronews_pt` (real but dormant since 2022-11 — reject),
+///   `premiumtimesng` (real outlet, 285 members, preview not readable).
+/// - **Squatted/fake (reject):** `bbcafrica` ("username is for sell" +
+///   dating-app spam), `crisisgroup` (renamed, 12 subs), `insightcrime`
+///   (still the 8-subscriber crypto-spam squat the list already records),
+///   `sudantribune` (28 subs, "username for sale" in Arabic — still the
+///   squat), `gdacs` (1-subscriber placeholder), `jeune_afrique` (40-sub
+///   squat). The tell is the same every time: a famous name, a tiny
+///   subscriber count, and a description selling the handle.
+///
 /// A function rather than a `const` because [`Channel`] owns its name — a
 /// `const` cannot allocate. Every caller gets a fresh `Vec`.
 #[must_use]
@@ -500,6 +524,10 @@ pub fn allowed_channels() -> Vec<Channel> {
         Channel::new("AlertaMundoNews", ChannelClass::Outlet),
         // Somalia and East Africa.
         Channel::new("garoweonline", ChannelClass::Outlet),
+        // DRC/Great Lakes — French-language Kinshasa outlet's official channel.
+        // Verified live 2026-09-12: M23/Walikale, mining suspensions, Bandundu
+        // crime. Small audience (36 subs) — fine for chatter and the media leg.
+        Channel::new("actualitecd", ChannelClass::Outlet),
         // Underreported/"forgotten story" beats, deliberately included even
         // though smaller than the aggregators above.
         // Mexican cartel violence, citizen journalism since 2009.

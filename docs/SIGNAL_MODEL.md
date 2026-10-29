@@ -129,9 +129,9 @@ opt-in `gkg-live` feature: GKG rows enter as `MediaAttention` with
 `MentionedPlace` and render spatially, while the DOC `PublisherOrigin`
 exclusion stays in force — DOC still resolves only the publisher.
 
-NOAA alerts are `ReportingJurisdiction`. ACLED, GDELT Events, and IODA are
-`EventSite`. Chatter rollups are `MentionedPlace` — a place named in posts, not
-a location taken from any person.
+NOAA alerts are `ReportingJurisdiction`. ACLED, UCDP GED, GDELT Events, and
+IODA are `EventSite`. Chatter rollups are `MentionedPlace` — a place named in
+posts, not a location taken from any person.
 
 ## Storage
 

@@ -16,6 +16,7 @@ members = [
     "crates/source-ioda",
     "crates/source-noaa",
     "crates/source-telegram",
+    "crates/source-ucdp",
     "crates/storage",
     "services/api",
     "services/workers",
@@ -49,6 +50,7 @@ source-gdelt = { path = "crates/source-gdelt" }
 source-ioda = { path = "crates/source-ioda" }
 source-noaa = { path = "crates/source-noaa" }
 source-telegram = { path = "crates/source-telegram" }
+source-ucdp = { path = "crates/source-ucdp" }
 storage = { path = "crates/storage" }
 
 # External crates — pinned at the workspace level; do not re-declare versions

@@ -74,6 +74,7 @@ synthetic data.
 | Terrain imagery | Optional, off by default | Static NASA GIBS shaded-relief tiles composited under the data layers. Orientation only — never a record layer. Downloads the map area you look at, session-only (no disk). |
 | GDELT | Live | Global news metadata and CAMEO event records, plus opt-in GKG story-location attention (`gkg-live`). Coverage is not confirmation. |
 | ACLED | Live with authorized credentials | Curated conflict and civic-event records. Account access and available dates vary by tier. |
+| UCDP GED | Live with free token | Curated georeferenced conflict events (yearly freeze plus monthly candidates). The verified ACLED-analogue where ACLED is thin or date-restricted. |
 | NOAA/NWS | Live | Active US and territory alerts with usable polygon geometry. |
 | IODA | Live | Country-precision internet-outage severity. It shades regions and never creates a point marker. |
 | Bluesky | Live, aggregate-only | Keyless Jetstream chatter counts in completed five-minute windows. |
@@ -92,6 +93,7 @@ synthetic data.
 | NOAA/NWS | 10 minutes | US and territories only; zone-only alerts are not mapped. |
 | IODA | 15 minutes | Country precision only; never rendered as a point. |
 | ACLED | 12 hours | Requires authorized credentials; licensing and account date restrictions apply. |
+| UCDP GED | 24 hours | Requires a free personal access token (`UCDP_ACCESS_TOKEN`); 5,000 requests/day upstream. |
 | Bluesky | 5 minutes | A continuous stream is published only as completed aggregate windows. |
 | Telegram | 15 minutes | Requires app credentials and a pre-created local session; reads only the curated public-channel allowlist (or a classified channel catalog when `LES_TELEGRAM_CHANNEL_CATALOG` is set). |
 
@@ -132,6 +134,12 @@ ACLED uses ACLED_EMAIL and ACLED_PASSWORD from an authorized myACLED account.
 Some accounts are date-restricted; use
 LES_ACLED_WINDOW=YYYY-MM-DD|YYYY-MM-DD for a fixed inclusive historical
 window.
+
+UCDP GED uses UCDP_ACCESS_TOKEN — a free personal access token, requested
+by email from the UCDP maintainer (5,000 requests/day). The dataset is
+openly licensed for research reuse with attribution; it fills curated event
+data where ACLED is thin or an account is date-restricted (DRC/Great Lakes,
+the Sahel, the Horn).
 
 Telegram requires a dedicated account's TELEGRAM_API_ID and
 TELEGRAM_API_HASH, then a one-time local session setup:
@@ -307,9 +315,11 @@ publishing. See [docs/ROADMAP.md](docs/ROADMAP.md) for the current plan.
   does not alter the aggregate ingest/storage boundary.
 - The desktop stores source metadata, not article bodies. ACLED narratives are
   not stored or redistributed; ACLED data must not be publicly served.
-- GDELT is used with attribution. Natural Earth country data is public domain.
-  NOAA/NWS is US government public-domain data. IODA, Bluesky, and Telegram
-  use the constraints documented in [Safety and privacy](docs/SAFETY_AND_PRIVACY.md).
+- GDELT is used with attribution. UCDP GED is used with attribution under
+  its open research-reuse licence. Natural Earth country data is public
+  domain. NOAA/NWS is US government public-domain data. IODA, Bluesky, and
+  Telegram use the constraints documented in
+  [Safety and privacy](docs/SAFETY_AND_PRIVACY.md).
 - Daily Events is labelled generated text, not a news report. Its output helps
   readers inspect stored signals; it does not assess importance, attribute
   cause, or forecast events.

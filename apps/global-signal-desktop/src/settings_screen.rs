@@ -39,13 +39,14 @@ const OFF: Color32 = Color32::from_rgb(130, 136, 148);
 /// Live sources the desktop schedules, in the order they appear on screen.
 /// Fixtures are excluded on purpose: the desktop never runs them, so a row
 /// for them would offer a switch that controls nothing.
-const SCHEDULED: [SourceId; 6] = [
+const SCHEDULED: [SourceId; 7] = [
     SourceId::Gdelt,
     SourceId::Acled,
     SourceId::Noaa,
     SourceId::Ioda,
     SourceId::Bluesky,
     SourceId::Telegram,
+    SourceId::Ucdp,
 ];
 
 /// The on-demand third-party legs. Not sources: they have no cadence, no
@@ -75,6 +76,7 @@ fn compiled_in(flag: Option<&str>) -> bool {
         Some("ioda-live") => cfg!(feature = "ioda-live"),
         Some("bluesky-live") => cfg!(feature = "bluesky-live"),
         Some("telegram-live") => cfg!(feature = "telegram-live"),
+        Some("ucdp-live") => cfg!(feature = "ucdp-live"),
         Some("gemini-live") => cfg!(feature = "gemini-live"),
         Some("media-live") => cfg!(feature = "media-live"),
         Some(_) => false,
@@ -387,6 +389,7 @@ mod tests {
                 matches!(
                     flag,
                     "acled-live"
+                        | "ucdp-live"
                         | "noaa-live"
                         | "ioda-live"
                         | "bluesky-live"

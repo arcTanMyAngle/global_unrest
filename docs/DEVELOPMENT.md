@@ -40,6 +40,7 @@ cargo test --workspace
 
 # Live source/transport paths against local mock servers
 cargo test -p source-acled --features live
+cargo test -p source-ucdp --features live
 cargo test -p source-noaa --features live
 cargo test -p source-ioda --features live
 cargo test -p source-bluesky --features live
@@ -59,7 +60,7 @@ Other documents link here rather than restating the list.
 Feature-wiring changes also need no-default-features coverage:
 
 ~~~sh
-cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
+cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
 ~~~
 
 `cargo check` and `cargo clippy` do not link. After a dependency or linking
@@ -128,6 +129,8 @@ be committed.
 | ACLED_EMAIL / ACLED_PASSWORD | Authorized myACLED OAuth credentials. ACLED no longer uses API keys. |
 | LES_ACLED_TOKEN_URL / LES_ACLED_ENDPOINT | Local/mock ACLED OAuth or data endpoint. |
 | LES_ACLED_WINDOW | Inclusive fixed window, YYYY-MM-DD\|YYYY-MM-DD, for date-restricted ACLED accounts. |
+| UCDP_ACCESS_TOKEN | Free UCDP GED personal access token (by email request; 5,000 requests/day), sent as the `x-ucdp-access-token` header. |
+| LES_UCDP_ENDPOINT | Local/mock UCDP GED endpoint. |
 | LES_NOAA_ENDPOINT | Local/mock NOAA alerts endpoint. |
 | LES_IODA_ENDPOINT | Local/mock IODA endpoint. IODA is keyless. |
 | LES_BLUESKY_ENDPOINT | Pin scheduled Bluesky Jetstream ingest to a local/mock or chosen endpoint. It does not configure Media search. |
@@ -237,7 +240,7 @@ When changing feature wiring, mirror the workflow's no-default-features
 posture:
 
 ~~~sh
-cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
+cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
 ~~~
 
 The exact per-feature matrix and mock suites live in .github/workflows/ci.yml.

@@ -29,7 +29,7 @@ impl AttributionSubject {
     /// Keep in sync with [`attribution_for`]'s match arms — both are
     /// exhaustive over `SourceId` so a new variant fails the build, not just
     /// a test, until this array and that match are both updated.
-    pub const ALL: [AttributionSubject; 11] = [
+    pub const ALL: [AttributionSubject; 12] = [
         AttributionSubject::Source(crate::SourceId::Fixtures),
         AttributionSubject::Source(crate::SourceId::Gdelt),
         AttributionSubject::Source(crate::SourceId::Acled),
@@ -37,6 +37,7 @@ impl AttributionSubject {
         AttributionSubject::Source(crate::SourceId::Ioda),
         AttributionSubject::Source(crate::SourceId::Bluesky),
         AttributionSubject::Source(crate::SourceId::Telegram),
+        AttributionSubject::Source(crate::SourceId::Ucdp),
         AttributionSubject::GoogleGemini,
         AttributionSubject::MediaGdelt,
         AttributionSubject::MediaBluesky,
@@ -154,6 +155,7 @@ fn attribution_for_source(source: crate::SourceId) -> SourceAttribution {
         SourceId::Ioda => IODA,
         SourceId::Bluesky => BLUESKY,
         SourceId::Telegram => TELEGRAM,
+        SourceId::Ucdp => UCDP,
     }
 }
 
@@ -258,6 +260,29 @@ const BLUESKY: SourceAttribution = SourceAttribution {
     feature_flag: Some("bluesky-live"),
 };
 
+/// Source: UCDP "Conditions of use" (https://ucdp.uu.se/), checked
+/// 2026-09-12 — the Georeferenced Event Dataset is openly licensed for
+/// research reuse with attribution to UCDP, Department of Peace and Conflict
+/// Research, Uppsala University. Unlike ACLED there is no redistribution
+/// restriction, which is why `daily-digest::row_level_permitted` allows its
+/// rows into the third-party request path. The token is free (by email
+/// request to the maintainer, 5,000 requests/day) and sent as the
+/// `x-ucdp-access-token` header; the credential name matches
+/// `crates/source-ucdp/src/live.rs` `UcdpSource::from_env`.
+const UCDP: SourceAttribution = SourceAttribution {
+    display_name: "UCDP GED (Uppsala Conflict Data Program, Georeferenced Event Dataset)",
+    homepage_url: Some("https://ucdp.uu.se/"),
+    licence_label: "Openly licensed for research reuse with attribution; free personal \
+                     access token (5,000 requests/day)",
+    attribution_text: Some(
+        "UCDP Georeferenced Event Dataset (UCDP GED), Department of Peace and Conflict \
+         Research, Uppsala University.",
+    ),
+    credentials_required: true,
+    env_vars: &["UCDP_ACCESS_TOKEN"],
+    feature_flag: Some("ucdp-live"),
+};
+
 /// Source: Telegram API Terms of Service
 /// (https://core.telegram.org/api/terms), checked 2026-08-17 — apps must
 /// "make it clear that [they] use the Telegram API and [are] part of the
@@ -359,7 +384,7 @@ mod tests {
     /// no row is silently empty.
     #[test]
     fn every_subject_has_a_populated_row() {
-        assert_eq!(AttributionSubject::ALL.len(), 7 + 4);
+        assert_eq!(AttributionSubject::ALL.len(), 8 + 4);
         for subject in AttributionSubject::ALL {
             let row = attribution_for(subject);
             assert!(!row.display_name.is_empty());
@@ -393,6 +418,7 @@ mod tests {
             SourceId::Ioda,
             SourceId::Bluesky,
             SourceId::Telegram,
+            SourceId::Ucdp,
         ] {
             assert_eq!(
                 covered.iter().filter(|&&c| c == id).count(),

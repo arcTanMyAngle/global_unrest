@@ -95,6 +95,13 @@ const BLUESKY_POLL_SECS: u64 = 5 * 60;
 /// eight channels every 15 minutes, same cadence as IODA.
 const TELEGRAM_POLL_SECS: u64 = 15 * 60;
 
+/// UCDP GED is a yearly freeze with monthly candidate updates — much slower
+/// than ACLED's weekly publication, so its loop polls daily with a lookback
+/// long enough to absorb the monthly candidates. Dedup-by-id makes the
+/// overlap idempotent, same as every other windowed source.
+const UCDP_POLL_SECS: u64 = 24 * 60 * 60;
+const UCDP_LOOKBACK_DAYS: i64 = 31;
+
 /// Feature-gated ACLED handle. The stub keeps the ingest loop cfg-free: with
 /// the feature off `make()` is always `None`, so the ACLED select arm is dead
 /// code that still typechecks, and `source-acled` is not compiled at all.
@@ -132,6 +139,45 @@ mod acled {
         }
         fn normalize(&self, _: &RawRecord) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
             unreachable!("built without the acled-live feature")
+        }
+    }
+}
+
+/// Feature-gated UCDP handle — same credential-gated stub pattern as
+/// [`acled`] (a missing token means missing setup, not a hard error).
+#[cfg(feature = "ucdp-live")]
+mod ucdp {
+    pub use source_ucdp::UcdpSource;
+    pub const BUILT: bool = true;
+    pub fn make() -> Result<Option<UcdpSource>, core_types::SourceError> {
+        UcdpSource::from_env()
+    }
+}
+#[cfg(not(feature = "ucdp-live"))]
+mod ucdp {
+    use core_types::{
+        GeoTemporalEvent, NormalizeError, RawRecord, SignalSource, SourceError, SourceFilters,
+        SourceId, TimeWindow,
+    };
+
+    pub struct UcdpSource;
+    pub const BUILT: bool = false;
+    pub fn make() -> Result<Option<UcdpSource>, SourceError> {
+        Ok(None)
+    }
+    impl SignalSource for UcdpSource {
+        fn id(&self) -> SourceId {
+            SourceId::Ucdp
+        }
+        async fn fetch(
+            &self,
+            _: TimeWindow,
+            _: &SourceFilters,
+        ) -> Result<Vec<RawRecord>, SourceError> {
+            unreachable!("built without the ucdp-live feature")
+        }
+        fn normalize(&self, _: &RawRecord) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
+            unreachable!("built without the ucdp-live feature")
         }
     }
 }
@@ -314,6 +360,7 @@ pub fn cadence_secs(source: SourceId) -> Option<u64> {
         SourceId::Ioda => Some(IODA_POLL_SECS),
         SourceId::Bluesky => Some(BLUESKY_POLL_SECS),
         SourceId::Telegram => Some(TELEGRAM_POLL_SECS),
+        SourceId::Ucdp => Some(UCDP_POLL_SECS),
         SourceId::Fixtures => None,
     }
 }
@@ -330,6 +377,7 @@ struct Enabled {
     ioda: bool,
     bluesky: bool,
     telegram: bool,
+    ucdp: bool,
 }
 
 impl Default for Enabled {
@@ -343,6 +391,7 @@ impl Default for Enabled {
             ioda: true,
             bluesky: true,
             telegram: true,
+            ucdp: true,
         }
     }
 }
@@ -356,6 +405,7 @@ impl Enabled {
             SourceId::Ioda => Some(&mut self.ioda),
             SourceId::Bluesky => Some(&mut self.bluesky),
             SourceId::Telegram => Some(&mut self.telegram),
+            SourceId::Ucdp => Some(&mut self.ucdp),
             // Not a desktop runtime source; nothing to switch.
             SourceId::Fixtures => None,
         }
@@ -551,6 +601,28 @@ async fn worker(
         wake();
     }
 
+    // UCDP (feature-gated, token-gated): yearly-freeze + monthly-candidate
+    // conflict events, on its own daily cadence.
+    let ucdp_src = match ucdp::make() {
+        Ok(src) => src,
+        Err(e) => {
+            tracing::warn!(error = %e, "ucdp source init failed; continuing without it");
+            None
+        }
+    };
+    let ucdp_limiter = sched::request_limiter();
+    let mut ucdp_backoff = sched::Backoff::new(
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(3600),
+    );
+    let mut ucdp_next = Instant::now();
+    let mut ucdp_status = SourceStatus::offline(SourceId::Ucdp, "UCDP");
+    if ucdp::BUILT && ucdp_src.is_none() {
+        ucdp_status.detail = "off — set UCDP_ACCESS_TOKEN".into();
+        let _ = tx.send(IngestMsg::Status(ucdp_status.clone()));
+        wake();
+    }
+
     loop {
         tokio::select! {
             ctl = rx_ctl.recv() => match ctl {
@@ -566,6 +638,7 @@ async fn worker(
                     ioda_status.online = on && enabled.ioda && ioda_src.is_some();
                     bluesky_status.online = on && enabled.bluesky && bluesky_src.is_some();
                     telegram_status.online = on && enabled.telegram && telegram_src.is_some();
+                    ucdp_status.online = on && enabled.ucdp && ucdp_src.is_some();
                     if on {
                         if enabled.gdelt {
                             status.detail = "online — fetching…".into();
@@ -600,6 +673,11 @@ async fn worker(
                             telegram_status.partial = false;
                             telegram_next = Instant::now();
                         }
+                        if enabled.ucdp && ucdp_src.is_some() {
+                            ucdp_status.detail = "online — fetching…".into();
+                            ucdp_status.partial = false;
+                            ucdp_next = Instant::now();
+                        }
                     } else {
                         backoff.reset();
                         status.degraded = false;
@@ -612,6 +690,7 @@ async fn worker(
                             (&mut ioda_backoff, &mut ioda_status),
                             (&mut bluesky_backoff, &mut bluesky_status),
                             (&mut telegram_backoff, &mut telegram_status),
+                            (&mut ucdp_backoff, &mut ucdp_status),
                         ] {
                             b.reset();
                             s.degraded = false;
@@ -631,6 +710,7 @@ async fn worker(
                             (enabled.ioda, &mut ioda_status),
                             (enabled.bluesky, &mut bluesky_status),
                             (enabled.telegram, &mut telegram_status),
+                            (enabled.ucdp, &mut ucdp_status),
                         ] {
                             if !is_on {
                                 s.detail = "off — switched off in Settings".into();
@@ -657,6 +737,9 @@ async fn worker(
                     if telegram_src.is_some() {
                         let _ = tx.send(IngestMsg::Status(telegram_status.clone()));
                     }
+                    if ucdp::BUILT {
+                        let _ = tx.send(IngestMsg::Status(ucdp_status.clone()));
+                    }
                     wake();
                 }
                 Some(Ctl::FetchNow) => {
@@ -680,6 +763,9 @@ async fn worker(
                         }
                         if enabled.telegram && telegram_src.is_some() {
                             telegram_next = Instant::now();
+                        }
+                        if enabled.ucdp && ucdp_src.is_some() {
+                            ucdp_next = Instant::now();
                         }
                     }
                 }
@@ -713,6 +799,9 @@ async fn worker(
                                 &mut telegram_next,
                                 telegram_src.is_some(),
                             ),
+                            SourceId::Ucdp => {
+                                (&mut ucdp_status, &mut ucdp_next, ucdp_src.is_some())
+                            }
                             SourceId::Fixtures => unreachable!("filtered by the arm above"),
                         };
                         st.enabled = on;
@@ -803,6 +892,14 @@ async fn worker(
                     &telegram_limiter, &mut telegram_backoff, &mut telegram_status, &tx, &wake).await;
                 telegram_next = Instant::now() + delay;
             }
+            _ = sleep_until(ucdp_next), if online && enabled.ucdp && ucdp_src.is_some() => {
+                let ucdp_src = ucdp_src.as_ref().unwrap();
+                let now = Utc::now();
+                let window = TimeWindow::new(now - ChronoDuration::days(UCDP_LOOKBACK_DAYS), now);
+                let delay = live_cycle(ucdp_src, "ucdp", window, UCDP_POLL_SECS,
+                    &ucdp_limiter, &mut ucdp_backoff, &mut ucdp_status, &tx, &wake).await;
+                ucdp_next = Instant::now() + delay;
+            }
         }
     }
 }
@@ -846,7 +943,7 @@ fn fixed_window_env(var: &str) -> Option<TimeWindow> {
     window
 }
 
-/// One poll of a simple single-feed live source (ACLED, NOAA): fetch
+/// One poll of a simple single-feed live source (ACLED, UCDP, NOAA): fetch
 /// `window`, emit the normalized batch and an updated status, and return the
 /// wait before the next attempt (`poll_secs` on success, backoff on
 /// failure). GDELT keeps its own bespoke two-feed cycle ([`fetch_cycle`]).

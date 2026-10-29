@@ -15,7 +15,7 @@ expensive to fix after a bad renderer migration is committed.
 The question is not "is this hard?" — it is **"if this is done wrong, does
 anything catch it?"**
 
-This workspace has strong automated gates: 352 tests, `-D warnings` clippy,
+This workspace has strong automated gates: 500+ tests, `-D warnings` clippy,
 per-source mock suites, a feature matrix in CI. Where those gates bite, a
 cheaper model is fine, because a mistake surfaces immediately. Route to Opus
 where the gates are structurally blind.

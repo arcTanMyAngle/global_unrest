@@ -174,6 +174,11 @@ first place. Keeping ACLED out of those figures is therefore a worker-side
 policy (don't run the publicly-reachable worker with `acled-live`), not
 something this api can enforce.
 
+UCDP GED rows need no equivalent exclusion: the dataset is openly licensed
+for research reuse with attribution (docs/SAFETY_AND_PRIVACY.md), so a
+snapshot containing `ucdp` rows may be served — with the UCDP citation —
+where an ACLED-bearing one may not.
+
 Query params:
 
 | Param | Required | Notes |

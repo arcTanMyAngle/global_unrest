@@ -2610,6 +2610,7 @@ dependencies = [
  "source-ioda",
  "source-noaa",
  "source-telegram",
+ "source-ucdp",
  "storage",
  "tempfile",
  "tokio",
@@ -6222,6 +6223,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-ucdp"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "core-types",
+ "geo-utils",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "spade"
 version = "2.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8180,6 +8195,7 @@ dependencies = [
  "source-ioda",
  "source-noaa",
  "source-telegram",
+ "source-ucdp",
  "storage",
  "tokio",
  "tracing",

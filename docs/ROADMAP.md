@@ -370,6 +370,41 @@ A3 remains open.
   Watch become config rows. Verify each endpoint is machine-readable and its
   terms permit reuse first; if Liveuamap has no public feed, use the
   `liveuamap` Telegram channel already on the allowlist rather than scraping.
+- **`crates/source-ucdp`** ✅ (2026-09-12, runtime + schema): the verified
+  ACLED-analogue for exactly the regions ACLED covers thin or the account is
+  date-restricted — DRC/Great Lakes, the Sahel, the Horn. Verified facts:
+  the API is **live** (`ucdpapi.pcr.uu.se/api/gedevents/26.1`, 401 without a
+  token), **free** (token by email to the maintainer, 5,000 requests/day),
+  **geocoded** (lat/lon + `where_prec` precision code + adm1 per event, with
+  monthly candidate releases between the yearly freezes), and openly licensed
+  for research reuse with attribution. Same shape as `source-acled`:
+  token-gated `from_env` (`UCDP_ACCESS_TOKEN`, sent as the
+  `x-ucdp-access-token` header and never logged), event-family
+  normalization, `where_prec` mapped to the point-vs-region precision
+  contract (1–3 city, 4 admin1, 5–7 country — centroids shade regions, never
+  points). Differences from ACLED that were settled on the way in: no OAuth
+  (the personal token is static, so there is no token cache), no page loop
+  (tens of thousands of events a *year* — one 1,000-row page always covers
+  the 31-day lookback window, and a full page logs a loud warning rather
+  than silently truncating), Gleditsch–Ward numeric country ids resolved by
+  a new `iso3` table (historical states map to their ISO successor, unknown
+  codes keep the row with an empty `country_iso`), and — because the licence
+  permits reuse — `row_level_permitted` is **true**, so its rows reach the
+  Daily Events third-party path where ACLED's cannot. Poll cadence is 24 h
+  (yearly freeze + monthly candidates). Desktop, worker, Settings/About,
+  attribution table, a fifth marker glyph (pentagon — ACLED's diamond is the
+  same family and must stay tellable apart), the CI feature matrix, and a
+  six-test mock-server suite all landed with it. It fills event data where
+  Telegram could not — see the 2026-09-12 verification pass in
+  `crates/source-telegram/src/lib.rs`. ReliefWeb (v1 410 Gone, v2 403),
+  EMM/Medisys (403), and NewsAPI-class services (ToS forbid metadata
+  retention) were checked and rejected in the same pass; OCHA HDX (keyless
+  CKAN, CC-BY) and UNHCR ODP (CC BY 4.0) are possible bounded thematic
+  layers, not firehoses; Global Forest Watch is the Amazon-environment
+  candidate but is raster/alert data — a separate family decision, not a
+  chatter source. **Remaining: a live end-to-end run against the real API
+  once a token exists** — the mock suite covers the wire shape, not UCDP's
+  actual replies.
 - **Nostr + fediverse**, behind an experimental flag, feeding the existing
   `ChatterAccumulator`. Bounded id/URI deduplication *before* counting is built
   in from the start — the same Nostr event appears on many relays and the same

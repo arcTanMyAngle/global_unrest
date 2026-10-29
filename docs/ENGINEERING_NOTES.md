@@ -120,6 +120,31 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   `scope=authenticated`) with a refresh grant on expiry. ACLED corrections
   reuse event ids, and dedup-by-id means revisions are **not** re-applied.
   That is documented behavior, not a defect.
+- **UCDP GED** is deliberately simpler than ACLED and the differences were
+  settled, not overlooked: the personal token is static (no OAuth cache), it
+  travels as the `x-ucdp-access-token` *header* (never a query parameter —
+  tokens do not belong in server logs or the coverage ledger), and there is
+  no page loop because UCDP's volume (tens of thousands of events a *year*)
+  means one 1,000-row page always covers the 31-day lookback — a full page
+  logs a loud warning rather than silently truncating. `where_prec` is a
+  *location* precision code (1–3 city, 4 admin capital, 5–6 centroids, 7
+  international waters), and `date_start`'s `HH:MM:SS` is a serialization
+  artifact — GED dates are day-granular at best, so events land at 12:00
+  UTC like ACLED's. Two build-time lessons from bringing the crate up: a
+  `json!` literal wider than ~40 keys blows the macro's recursion limit
+  (build the test fixture as a `serde_json::Map` instead), and Gleditsch–
+  Ward codes for dissolved states (265 East Germany, 679 South Yemen, 817
+  South Vietnam) still appear in GED rows — map them to their ISO successor
+  rather than dropping the event.
+- **Every `SourceId` variant has more exhaustive matches than the compiler
+  alone guards.** Adding `SourceId::Ucdp` required, beyond the enum:
+  `attribution.rs`'s `ALL` array *and* its two test-side hardcoded lists
+  (`7 + 4`, the variant loop), `settings_screen.rs`'s `compiled_in` match
+  *and* its `every_feature_flag_is_known` string list, the renderer glyph
+  map plus the perf-smoke vertex count in `markers.rs` (35,000 for 4
+  glyphs), and `daily-digest::row_level_permitted`. The tests caught every
+  one — but only because they hardcode counts. When adding the next source,
+  grep `SourceId::Telegram =>` and fix every hit.
 - **NOAA zone-scoped alerts** (`geometry: null`) normalize to `Ok(vec![])`,
   not an error. US and territories only.
 - **IODA severity is unbounded**, log-squashed between named floor/ceiling

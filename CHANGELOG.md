@@ -10,6 +10,22 @@ project with no published crate API to stabilize against.
 
 ### Added
 
+- **UCDP GED live source** (M10): `crates/source-ucdp` ingests curated
+  georeferenced conflict events from the UCDP Georeferenced Event Dataset —
+  the verified ACLED-analogue for regions ACLED covers thin or an account is
+  date-restricted (DRC/Great Lakes, the Sahel, the Horn). Behind the
+  `ucdp-live` feature (on by default on the desktop, opt-in on the worker)
+  with `UCDP_ACCESS_TOKEN`, a free personal token sent as the
+  `x-ucdp-access-token` header and never logged. `where_prec` maps onto the
+  point-vs-region precision contract (centroid precisions shade regions,
+  never render as points), Gleditsch–Ward numeric country ids resolve through
+  a new table (historical states map to their ISO successor; unknown codes
+  keep the row with an empty country rather than guessing), and the open
+  research-reuse licence means UCDP rows — unlike ACLED's — are permitted
+  into the Daily Events third-party request path. Polls daily (yearly freeze
+  plus monthly candidates). Settings, About, the attribution table, and a
+  fifth marker glyph (pentagon) landed with it, plus a mock-server test
+  suite and a `ucdp-live-mock` CI leg.
 - **Telegram classified channel catalog** (M10, ADR-0001 item 1): setting
   `LES_TELEGRAM_CHANNEL_CATALOG` to a TOML file replaces the compiled-in
   neutral allowlist for both Telegram ingest and the Media page lookup.

@@ -29,6 +29,16 @@ const TRI_R: f32 = 1.240_807;
 const TRI_X: f32 = 1.074_57;
 const TRI_Y: f32 = 0.620_403;
 
+/// Circumradius of an equal-area regular pentagon: its area is
+/// `(5/2) R^2 sin(72°)`, so `R = sqrt(2A / (5 sin 72°))` for area A = 2.
+const PENT_R: f32 = 0.917_153;
+/// `PENT_R * sin(72°)` and `PENT_R * cos(72°)` — the upper-side vertices.
+const PENT_X1: f32 = 0.872_264;
+const PENT_Y1: f32 = 0.283_416;
+/// `PENT_R * sin(36°)` and `PENT_R * cos(36°)` — the lower vertices.
+const PENT_X2: f32 = 0.539_089;
+const PENT_Y2: f32 = 0.741_992;
+
 /// Marker outline shape, one per live source that can produce point markers.
 ///
 /// Sources that are structurally region-only (NOAA, IODA — Admin1/Country
@@ -45,6 +55,9 @@ pub enum MarkerGlyph {
     TriangleUp,
     /// Telegram aggregate chatter.
     TriangleDown,
+    /// Curated conflict events (UCDP GED) — same family as ACLED's diamond,
+    /// so a distinct shape the legend can tell apart.
+    Pentagon,
 }
 
 impl MarkerGlyph {
@@ -54,6 +67,7 @@ impl MarkerGlyph {
             SourceId::Gdelt => Self::Square,
             SourceId::Bluesky => Self::TriangleUp,
             SourceId::Telegram => Self::TriangleDown,
+            SourceId::Ucdp => Self::Pentagon,
             // Region-only sources (and fixtures, which never enter the desktop
             // runtime) never render as points; see the type-level note.
             SourceId::Noaa | SourceId::Ioda | SourceId::Fixtures => Self::Diamond,
@@ -69,6 +83,13 @@ impl MarkerGlyph {
             Self::Square => &[[-SQ, -SQ], [SQ, -SQ], [SQ, SQ], [-SQ, SQ]],
             Self::TriangleUp => &[[0.0, -TRI_R], [TRI_X, TRI_Y], [-TRI_X, TRI_Y]],
             Self::TriangleDown => &[[0.0, TRI_R], [-TRI_X, -TRI_Y], [TRI_X, -TRI_Y]],
+            Self::Pentagon => &[
+                [0.0, -PENT_R],
+                [PENT_X1, -PENT_Y1],
+                [PENT_X2, PENT_Y2],
+                [-PENT_X2, PENT_Y2],
+                [-PENT_X1, -PENT_Y1],
+            ],
         }
     }
 
@@ -79,15 +100,17 @@ impl MarkerGlyph {
             Self::Square => "GDELT (machine-coded news events)",
             Self::TriangleUp => "Bluesky (aggregate chatter)",
             Self::TriangleDown => "Telegram (aggregate chatter)",
+            Self::Pentagon => "UCDP GED (curated conflict events)",
         }
     }
 
     /// Every glyph, in legend order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Diamond,
         Self::Square,
         Self::TriangleUp,
         Self::TriangleDown,
+        Self::Pentagon,
     ];
 }
 
@@ -146,10 +169,20 @@ mod tests {
         let bs = MarkerGlyph::for_source(SourceId::Bluesky);
         let tg = MarkerGlyph::for_source(SourceId::Telegram);
         assert_ne!(bs, tg);
-        for other in [SourceId::Acled, SourceId::Gdelt] {
+        for other in [SourceId::Acled, SourceId::Gdelt, SourceId::Ucdp] {
             let o = MarkerGlyph::for_source(other);
             assert_ne!(o, bs);
             assert_ne!(o, tg);
         }
+    }
+
+    #[test]
+    fn the_two_curated_conflict_sources_get_different_shapes() {
+        // ACLED and UCDP are the same family; their shapes must still be
+        // tellable apart in a screenshot.
+        assert_ne!(
+            MarkerGlyph::for_source(SourceId::Acled),
+            MarkerGlyph::for_source(SourceId::Ucdp)
+        );
     }
 }

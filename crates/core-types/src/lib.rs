@@ -57,6 +57,7 @@ pub enum SourceId {
     Ioda,
     Bluesky,
     Telegram,
+    Ucdp,
 }
 
 impl SourceId {
@@ -69,6 +70,7 @@ impl SourceId {
             SourceId::Ioda => "ioda",
             SourceId::Bluesky => "bluesky",
             SourceId::Telegram => "telegram",
+            SourceId::Ucdp => "ucdp",
         }
     }
 
@@ -81,6 +83,7 @@ impl SourceId {
             "ioda" => Some(SourceId::Ioda),
             "bluesky" => Some(SourceId::Bluesky),
             "telegram" => Some(SourceId::Telegram),
+            "ucdp" => Some(SourceId::Ucdp),
             _ => None,
         }
     }
@@ -753,6 +756,9 @@ pub enum RawRecord {
     GdeltGkgCsv(String),
     /// One event record from the ACLED API (M5, authorized access only).
     AcledJson(serde_json::Value),
+    /// One event record (GeoJSON feature properties) from the UCDP GED API
+    /// (M10, token-gated free access).
+    UcdpJson(serde_json::Value),
     /// One GeoJSON alert feature from the NOAA/NWS active-alerts API (M5).
     NoaaAlertJson(serde_json::Value),
     /// One outage event from the IODA `/outages/events` API (keyless).
@@ -806,6 +812,7 @@ impl RawRecord {
             RawRecord::FixtureJson(v)
             | RawRecord::GdeltDocJson(v)
             | RawRecord::AcledJson(v)
+            | RawRecord::UcdpJson(v)
             | RawRecord::NoaaAlertJson(v)
             | RawRecord::IodaEventJson(v) => v.to_string(),
             RawRecord::GdeltEventCsv(s) | RawRecord::GdeltGkgCsv(s) => s.clone(),

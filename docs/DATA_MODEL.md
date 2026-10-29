@@ -7,7 +7,7 @@ The single normalized record every source adapter produces.
 | Field | Type | Notes |
 |---|---|---|
 | `id` | `u64` | Deterministic FNV-1a hash of `(source, source_event_id)` — re-ingesting the same record is idempotent. |
-| `source` | `SourceId` | `Fixtures` \| `Gdelt` \| `Acled` \| `Noaa` \| `Ioda` \| `Bluesky` \| `Telegram`. |
+| `source` | `SourceId` | `Fixtures` \| `Gdelt` \| `Acled` \| `Noaa` \| `Ioda` \| `Bluesky` \| `Telegram` \| `Ucdp`. |
 | `source_event_id` | `String` | Source-native identifier. |
 | `family` | `SignalFamily` | `MediaAttention` \| `Chatter` \| `RecordedEvent` \| `OfficialAlert` \| `Measurement`. **Ask this, never `kind`** — it decides scoring, digest, and display membership. See docs/SIGNAL_MODEL.md. |
 | `kind` | `EventKind` | Within-family subtype, not an independent axis: `NewsAttention` \| `Chatter` \| `Protest` \| `Conflict` \| `Disruption` \| `Alert` \| `Measurement` \| `Other`. Must satisfy `family.permits(kind)`; an off-matrix pair is a normalization error. |
@@ -75,7 +75,7 @@ contribute to region-level shading only.**
 ### Current source identifiers
 
 The current SourceId enum includes Fixtures, Gdelt, Acled, Noaa, Ioda,
-Bluesky, and Telegram. Fixtures are test/service-smoke input only; the
+Bluesky, Telegram, and Ucdp. Fixtures are test/service-smoke input only; the
 desktop removes legacy fixture rows and never loads them at runtime.
 
 ### Source attribution (core-types)
@@ -92,7 +92,7 @@ terms and bounds than those providers' ingest use.
 | `display_name` | `&'static str` | |
 | `homepage_url` | `Option<&'static str>` | `None` only for the internal Fixtures entry. |
 | `licence_label` | `&'static str` | Short human-readable terms summary. |
-| `attribution_text` | `Option<&'static str>` | Verbatim upstream citation string when one is mandated (GDELT, ACLED); `None` otherwise — never a paraphrase. ACLED's is a template carrying an access-date slot; see below. |
+| `attribution_text` | `Option<&'static str>` | Verbatim upstream citation string when one is mandated (GDELT, ACLED, UCDP); `None` otherwise — never a paraphrase. ACLED's is a template carrying an access-date slot; see below. |
 | `credentials_required` | `bool` | |
 | `env_vars` | `&'static [&'static str]` | Env var **names** the credentialed path reads — never a value (product rule 5). |
 | `feature_flag` | `Option<&'static str>` | Desktop Cargo feature gating the live network path (e.g. `acled-live`); `None` when unconditionally compiled. |
@@ -474,7 +474,7 @@ adapters writing to one `SourceId`:
 |---|---|
 | `gdelt` + `news_attention` | `MediaAttention` / `PublisherOrigin` |
 | other `news_attention` | `MediaAttention` / `MentionedPlace` |
-| `gdelt` Events, `acled` | `RecordedEvent` / `EventSite` |
+| `gdelt` Events, `acled`, `ucdp` | `RecordedEvent` / `EventSite` |
 | `noaa` | `OfficialAlert` / `ReportingJurisdiction` (leaves the unrest count) |
 | `ioda` | `RecordedEvent` / `EventSite` (a measured outage is a record) |
 | `bluesky`, `telegram` | `Chatter` / `MentionedPlace`, class `Unspecified` |

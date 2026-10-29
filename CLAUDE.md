@@ -7,8 +7,9 @@ topology, and docs/SAFETY_AND_PRIVACY.md before changing a data boundary.
 ## Current state
 
 M1-M7 and visualization V1-V3 are shipped. The desktop is live-data-only and
-uses GDELT, ACLED, NOAA/NWS, IODA, Bluesky aggregate chatter, Telegram
-aggregate chatter, an opt-in Daily Events digest, and an on-demand Media page.
+uses GDELT, ACLED, UCDP GED, NOAA/NWS, IODA, Bluesky aggregate chatter,
+Telegram aggregate chatter, an opt-in Daily Events digest, and an on-demand
+Media page.
 Fixtures remain deterministic tests and the worker/service smoke input; the
 desktop does not load them.
 
@@ -57,6 +58,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p source-acled --features live
+cargo test -p source-ucdp --features live
 cargo test -p source-noaa --features live
 cargo test -p source-ioda --features live
 cargo test -p source-bluesky --features live
@@ -68,7 +70,7 @@ cargo deny check
 Feature-wiring changes also need no-default-features coverage:
 
 ~~~sh
-cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
+cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
 ~~~
 
 The CI workflow runs each source feature separately, the desktop-only
@@ -94,7 +96,8 @@ not perform the final link.
   database as valid.
 
 The desktop source cadences are: GDELT 15 minutes, NOAA 10 minutes, IODA and
-Telegram 15 minutes, ACLED 12 hours, and Bluesky completed aggregate windows
+Telegram 15 minutes, ACLED 12 hours, UCDP 24 hours, and Bluesky completed
+aggregate windows
 every 5 minutes. Media search is never scheduled; LES_ONLINE pauses scheduled
 ingest, not a person clicking Search.
 
@@ -118,7 +121,7 @@ worker and supports LES_API_BIND plus private-only LES_API_ALLOW_ACLED.
 | core-types | Pure domain types, source contracts, and safe video/embed classification. |
 | geo-utils | H3, projection, antimeridian, country/city indexes. |
 | source-fixtures | Deterministic fixtures and generator. |
-| source-gdelt, source-acled, source-noaa, source-ioda | Normalization and live adapters for their respective sources. |
+| source-gdelt, source-acled, source-ucdp, source-noaa, source-ioda | Normalization and live adapters for their respective sources. |
 | chatter, source-bluesky, source-telegram | Aggregate-only social-chatter ingest pipeline; Telegram also has the bounded, on-demand media leg. |
 | media-search | Pure query/result types plus feature-gated GDELT/Bluesky public-video lookup. Not a SignalSource and has no storage. |
 | analytics | Bucket scoring, baselines, spikes, divergence. |

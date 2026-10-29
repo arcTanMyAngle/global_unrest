@@ -42,6 +42,11 @@ const BLUESKY_POLL_SECS: u64 = 5 * 60;
 /// Telegram is poll-based (unlike Bluesky): each cycle sweeps a small
 /// curated channel allowlist over MTProto, same cadence as IODA.
 const TELEGRAM_POLL_SECS: u64 = 15 * 60;
+/// UCDP GED is a yearly freeze with monthly candidate updates; poll daily
+/// with a lookback that absorbs the monthly candidates (dedup-by-id makes
+/// the overlap idempotent, same as ACLED).
+const UCDP_POLL_SECS: u64 = 24 * 60 * 60;
+const UCDP_LOOKBACK_DAYS: i64 = 31;
 
 /// Feature-gated ACLED handle; the stub keeps the loop cfg-free (with the
 /// feature off `make()` is always `None` and `source-acled` isn't compiled).
@@ -230,6 +235,43 @@ mod telegram {
         }
         fn normalize(&self, _: &RawRecord) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
             unreachable!("built without the telegram-live feature")
+        }
+    }
+}
+
+/// Feature-gated UCDP handle — same credential-gated stub pattern as
+/// [`acled`] (a missing token means missing setup, not a hard error).
+#[cfg(feature = "ucdp-live")]
+mod ucdp {
+    pub use source_ucdp::UcdpSource;
+    pub fn make() -> Result<Option<UcdpSource>, core_types::SourceError> {
+        UcdpSource::from_env()
+    }
+}
+#[cfg(not(feature = "ucdp-live"))]
+mod ucdp {
+    use core_types::{
+        GeoTemporalEvent, NormalizeError, RawRecord, SignalSource, SourceError, SourceFilters,
+        SourceId, TimeWindow,
+    };
+
+    pub struct UcdpSource;
+    pub fn make() -> Result<Option<UcdpSource>, SourceError> {
+        Ok(None)
+    }
+    impl SignalSource for UcdpSource {
+        fn id(&self) -> SourceId {
+            SourceId::Ucdp
+        }
+        async fn fetch(
+            &self,
+            _: TimeWindow,
+            _: &SourceFilters,
+        ) -> Result<Vec<RawRecord>, SourceError> {
+            unreachable!("built without the ucdp-live feature")
+        }
+        fn normalize(&self, _: &RawRecord) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
+            unreachable!("built without the ucdp-live feature")
         }
     }
 }
@@ -433,6 +475,23 @@ async fn run(
         );
     }
 
+    // UCDP (feature-gated, token-gated): yearly-freeze + monthly-candidate
+    // conflict events, on its own daily cadence.
+    let ucdp_src = if online {
+        match ucdp::make() {
+            Ok(src) => src,
+            Err(e) => {
+                tracing::warn!(error = %e, "ucdp source init failed; continuing without it");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if ucdp_src.is_some() {
+        tracing::info!("ucdp source enabled (poll every {}s)", UCDP_POLL_SECS);
+    }
+
     let Some(gdelt) = gdelt else {
         // Fixtures-only mode never runs live loops, ACLED/NOAA/IODA included.
         return Ok(());
@@ -473,6 +532,12 @@ async fn run(
     let telegram_limiter = sched::request_limiter();
     let mut telegram_backoff = sched::Backoff::default();
     let mut telegram_next = Instant::now();
+    let ucdp_limiter = sched::request_limiter();
+    let mut ucdp_backoff = sched::Backoff::new(
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(3600),
+    );
+    let mut ucdp_next = Instant::now();
 
     loop {
         tokio::select! {
@@ -530,6 +595,14 @@ async fn run(
                 let delay = live_cycle(telegram_src, "telegram", window, TELEGRAM_POLL_SECS,
                     &telegram_limiter, &mut telegram_backoff, &store, &publish_root, keep_last).await;
                 telegram_next = Instant::now() + delay;
+            }
+            _ = sleep_until(ucdp_next), if ucdp_src.is_some() => {
+                let ucdp_src = ucdp_src.as_ref().unwrap();
+                let now = Utc::now();
+                let window = TimeWindow::new(now - ChronoDuration::days(UCDP_LOOKBACK_DAYS), now);
+                let delay = live_cycle(ucdp_src, "ucdp", window, UCDP_POLL_SECS,
+                    &ucdp_limiter, &mut ucdp_backoff, &store, &publish_root, keep_last).await;
+                ucdp_next = Instant::now() + delay;
             }
         }
     }

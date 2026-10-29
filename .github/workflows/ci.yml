@@ -63,6 +63,7 @@ jobs:
         features:
           [
             "acled-live",
+            "ucdp-live",
             "noaa-live",
             "ioda-live",
             "bluesky-live",
@@ -72,7 +73,7 @@ jobs:
             "global-signal-desktop/media-live",
             "global-signal-desktop/video-embed",
             "global-signal-desktop/tiles-live",
-            "acled-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live",
+            "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live",
           ]
     runs-on: ubuntu-latest
     steps:
@@ -122,6 +123,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: source-acled live mock suite
         run: cargo test -p source-acled --features live
+
+  # source-ucdp's `live` feature carries the same shape of mock-server suite
+  # (tests/live_mock.rs): token-header auth, the single-page read, and the
+  # env-var-named auth errors. No real network, no token.
+  ucdp-live-mock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: source-ucdp live mock suite
+        run: cargo test -p source-ucdp --features live
 
   # daily-digest's `live` feature carries the Gemini mock-server suite
   # (tests/live_mock.rs): header auth, the schema travelling through the field

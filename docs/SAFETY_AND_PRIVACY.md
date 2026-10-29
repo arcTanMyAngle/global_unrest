@@ -53,8 +53,8 @@ is generated on startup, on a timer, or in the background.
 
 - Bounded daily aggregates: record counts, article counts, distinct-outlet
   counts, and country-level totals.
-- A bounded sample of permitted GDELT, NOAA, and IODA metadata, such as
-  headlines/outlet domains or event source, label, kind, and severity.
+- A bounded sample of permitted GDELT, NOAA, IODA, and UCDP metadata, such
+  as headlines/outlet domains or event source, label, kind, and severity.
 - Counts for ACLED when relevant, but never its row-level data.
 
 Aggregate chatter does not leave the device through this path **at all**: the
@@ -127,6 +127,7 @@ playback mechanism requires a new privacy and terms review.
 |---|---|
 | GDELT | Public/keyless data used with attribution. Ingest stores metadata, not article bodies; treat coverage as a biased proxy. The Media page may make an explicit, bounded GDELT video lookup and keeps the resulting link transient. |
 | ACLED | Requires authorized access. Do not store notes or redistribute raw ACLED data. Public worker/API deployments must not ingest or serve it. |
+| UCDP GED | Free personal access token (by email request; 5,000 requests/day), sent as the `x-ucdp-access-token` header and never logged. Openly licensed for research reuse with attribution to UCDP, Department of Peace and Conflict Research, Uppsala University — there is no ACLED-style redistribution restriction, so its rows are permitted into the Daily Events third-party request path (they carry no narrative text to begin with). |
 | NOAA/NWS active alerts | US government public-domain alerts. US and territory coverage only; alerts without usable geometry do not get guessed coordinates. |
 | IODA | Keyless outage events from Georgia Tech's Internet Intelligence Research Lab. Country precision only; use as aggregate network signal, never person-level data. |
 | Bluesky Jetstream | The ingest stream is processed only into aggregate chatter windows. The Media page may explicitly show a public video post's bounded label, URL, and visible handle transiently; it does not feed those fields back into ingest or storage. Bluesky now requires login for post search, so the keyless Media leg is currently unavailable. |

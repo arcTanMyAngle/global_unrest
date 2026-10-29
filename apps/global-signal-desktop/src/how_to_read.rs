@@ -79,9 +79,10 @@ const SECTIONS: [Section; 5] = [
             Para {
                 lead: "Color is what kind of thing it is; shape is which feed reported \
                        it. ",
-                text: "A diamond is ACLED, a square is GDELT, and the two triangles are \
-                       the Bluesky and Telegram chatter feeds. Size follows severity \
-                       where the source reports one, and article count otherwise.",
+                text: "A diamond is ACLED, a pentagon is UCDP, a square is GDELT, and \
+                       the two triangles are the Bluesky and Telegram chatter feeds. \
+                       Size follows severity where the source reports one, and article \
+                       count otherwise.",
             },
             Para {
                 lead: "A pulsing ring is a spike halo. ",

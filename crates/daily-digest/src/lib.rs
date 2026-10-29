@@ -93,9 +93,10 @@ pub const MAX_NOTABLE: usize = 40;
 /// call that counts it.
 pub fn row_level_permitted(source: SourceId) -> bool {
     match source {
-        // Public, keyless feeds: GDELT article metadata, NWS alert headlines,
-        // IODA outage labels.
-        SourceId::Gdelt | SourceId::Noaa | SourceId::Ioda => true,
+        // Public feeds: GDELT article metadata, NWS alert headlines, IODA
+        // outage labels, UCDP GED event rows (openly licensed for reuse with
+        // attribution — the token gates volume, not redistribution).
+        SourceId::Gdelt | SourceId::Noaa | SourceId::Ioda | SourceId::Ucdp => true,
         SourceId::Acled => false,
         SourceId::Bluesky | SourceId::Telegram => false,
         // Synthetic data never reaches the desktop runtime at all; refusing

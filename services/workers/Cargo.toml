@@ -26,6 +26,11 @@ bluesky-live = ["dep:source-bluesky", "source-bluesky/live"]
 # same posture as Bluesky. Needs a one-time interactive login (see
 # crates/source-telegram/examples/login_setup.rs) before it activates.
 telegram-live = ["dep:source-telegram", "source-telegram/live"]
+# UCDP GED conflict events (M10): token-gated free access (UCDP_ACCESS_TOKEN).
+# Unlike ACLED, openly licensed for research reuse with attribution — a
+# snapshot containing UCDP rows carries no ACLED-style public-serving
+# restriction beyond that citation.
+ucdp-live = ["dep:source-ucdp", "source-ucdp/live"]
 # GKG 2.1 story-location attention (M9.1): opt-in, off by default. Adds the
 # GKG ingest leg on top of the always-on DOC + Events legs.
 gkg-live = []
@@ -40,6 +45,7 @@ source-bluesky = { workspace = true, optional = true }
 source-ioda = { workspace = true, optional = true }
 source-noaa = { workspace = true, optional = true }
 source-telegram = { workspace = true, optional = true }
+source-ucdp = { workspace = true, optional = true }
 anyhow.workspace = true
 chrono.workspace = true
 core-types.workspace = true
