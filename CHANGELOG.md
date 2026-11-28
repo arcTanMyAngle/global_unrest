@@ -102,6 +102,19 @@ project with no published crate API to stabilize against.
   raw HTML `403 — Request forbidden by administrative rules` page Bluesky now
   returns for `searchPosts` on both public hosts (live-verified 2026-09-07).
 
+### Security
+
+- Cleared every `cargo deny check advisories` finding (31 RustSec items).
+  The fixes came from lockfile updates for rustls/rustls-webpki,
+  webpki-roots, tokio, url, cookie, and ctutils. The workspace pins also
+  moved: `duckdb` 1.10504.0 → 1.10506.1 (DuckDB 1.5.6), `rusqlite` 0.40 →
+  0.41, and `zip` 8 → 9, which retires all eight zip advisories. Three yanked crates were replaced: async-executor,
+  chacha20, and clipboard-win. Four unmaintained-only advisories have no
+  patched release and are now ignored, each justified in `deny.toml`:
+  chrono (RUSTSEC-2026-0543) and the Linux-only zvariant/zbus_names
+  accessibility crates (RUSTSEC-2026-0370/0371/0372). eframe/egui/wgpu and
+  the grammers stack are unchanged.
+
 ## [0.9.0] — 2026-09-02 — M9: Truth — the signal contract
 
 M9 turns product rule 1 into a machine-checked contract

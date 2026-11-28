@@ -38,6 +38,23 @@ ignore = [
     # version (0.2.0) and has no alternative. Revisit if utoipa-axum drops
     # the dependency upstream.
     "RUSTSEC-2024-0436",
+    # chrono is unmaintained (informational, all versions; no CVE, no
+    # patched release — the advisory recommends jiff or time). Every
+    # workspace crate uses chrono's UTC types, and it is also pulled in
+    # non-optionally by arrow (via duckdb) and by grammers-client, so even a
+    # full in-workspace migration would leave it in the graph. Revisit when
+    # arrow and grammers move off it; a workspace migration to jiff is a
+    # planned-work item, not a point fix.
+    "RUSTSEC-2026-0543",
+    # zvariant / zvariant_derive / zbus_names are unmaintained as standalone
+    # crates because they were merged into zbus 6 (informational; no CVE).
+    # They are Linux-only, reached through eframe -> egui-winit ->
+    # accesskit_winit -> accesskit_unix (AT-SPI screen-reader bridge over
+    # D-Bus), which still requires zbus 5. Not on any untrusted-input path we
+    # control. Revisit on the next eframe/accesskit bump.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
 ]
 
 [licenses]

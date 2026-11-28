@@ -60,7 +60,7 @@ chrono = { version = "0.4.45", features = ["serde"] }
 criterion = "0.8"
 directories = "6"
 dotenvy = "0.15"
-duckdb = { version = "1.10504.0", features = ["bundled", "parquet"] }
+duckdb = { version = "1.10506.1", features = ["bundled", "parquet"] }
 earcutr = "0.5"
 eframe = "0.36"
 egui = "0.36"
@@ -97,7 +97,7 @@ h3o = "0.10"
 # GDELT live ingestion (M3). rustls (not native-tls) so CI stays OpenSSL-free
 # on both Windows and Linux; no default TLS/http2 pulled in.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 # tokio-tungstenite's rustls feature pulls rustls but selects no crypto
 # provider, so source-bluesky installs one explicitly. `ring` is the provider
 # reqwest already puts in this tree; default features off keeps aws-lc-rs
@@ -117,7 +117,7 @@ toml = "1"
 url = "2"
 # GDELT Events dumps are single-entry DEFLATE zips; pure-Rust miniz_oxide
 # backend keeps CI OpenSSL/zlib-free. No aes/bzip2/lzma/zstd.
-zip = { version = "8", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # JPEG decode for the slippy-tile basemap (desktop, feature `tiles-live`).
 # Pure-Rust decoder (MIT OR Apache-2.0 OR Zlib) — keeps the deliberate
 # rustls/pure-Rust posture (docs/BASEMAP.md §6). Default RGB output feeds
