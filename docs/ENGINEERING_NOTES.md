@@ -34,8 +34,10 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   rather than a real result — check for a live `cargo`/`rustc` process before
   trusting it, and prefer rerunning clean.
 - eframe 0.36 rides **wgpu 30**. Do not bump wgpu independently. The
-  `duckdb` crate `1.10504.0` is DuckDB 1.5.4; `Connection` is `!Sync`, which
-  is why exactly one thread owns it.
+  `duckdb` crate `1.10506.1` is DuckDB 1.5.6; `Connection` is `!Sync`, which
+  is why exactly one thread owns it. The caret requirement admits
+  `1.20001.x` (DuckDB 2.0, arrow 60), so a bare `cargo update -p duckdb`
+  jumps a major engine version — bump it with `--precise` on purpose.
 - egui 0.36 unified the old `SidePanel`/`TopBottomPanel` into one `Panel`
   type with `.left/.right/.top/.bottom` constructors, and removed the public
   `SelectableLabel` *widget* — only `Ui::selectable_label` remains. For a
