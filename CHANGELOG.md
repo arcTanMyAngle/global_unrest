@@ -8,6 +8,8 @@ project with no published crate API to stabilize against.
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-19 — Finished: live-data desktop, services, and sources
+
 ### Added
 
 - **Wikipedia current events source.** The day-by-day items Wikipedia editors keep on Portal:Current events (armed conflicts and attacks, disasters, and other events) are read keylessly every hour for the last three UTC days. Each item shades its country (never a point) and is labelled with its ongoing story, for example "Myanmar civil war: …", so long-running wars that wire coverage and event datasets miss or publish late stay on the map. Only the one-line summary, story names, and cited links are kept (CC BY-SA 4.0, linked to the day's page).
@@ -944,4 +946,5 @@ state is recorded in
 - eframe desktop shell: cached-mesh basemap/heatmap/marker layers, time
   slider, region inspector, E2E pipeline test.
 
-[Unreleased]: https://github.com/arcTanMyAngle/global_unrest/commits/main
+[Unreleased]: https://github.com/arcTanMyAngle/global_unrest/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/arcTanMyAngle/global_unrest/releases/tag/v1.0.0

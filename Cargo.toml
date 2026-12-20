@@ -27,7 +27,7 @@ members = [
 [workspace.package]
 # Version was milestone-tied (0.<milestone>.0) until v1.0.0 — see the
 # versioning note in docs/ROADMAP.md. Bump it with scripts/release.ps1.
-version = "0.9.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.96"
