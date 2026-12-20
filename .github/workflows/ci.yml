@@ -85,7 +85,9 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: feature-${{ matrix.features }}
+          # Cache keys cannot contain commas (the union leg lists many
+          # features), so key on the matrix position instead.
+          key: feature-${{ strategy.job-index }}
       - name: Clippy (${{ matrix.features }})
         run: |
           cargo clippy -p global-signal-desktop -p workers \

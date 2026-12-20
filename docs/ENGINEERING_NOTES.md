@@ -81,6 +81,16 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   workspace member (third-party deps can stay). Give each worktree its own
   target dir; sccache still shares compiled dependencies between them.
 
+- **`owned_ttf_parser` 0.25.3 breaks `ab_glyph` 0.2.32.** It made
+  `PreParsedSubtables::face` private, so `ab_glyph` (under egui's fonts)
+  fails with E0616 on a clean build. The local Windows gates and the CI
+  Windows check still passed from cached artifacts, while every Linux job
+  failed (CI run 50570411242, 2026-12-19). Keep `ab_glyph` at 0.2.33 or later
+  whenever `owned_ttf_parser` moves, and trust a clean Linux CI build over a
+  warm local one for lockfile-only bumps. The same run showed that
+  `Swatinem/rust-cache` keys cannot contain commas, so the feature matrix keys
+  on `strategy.job-index`.
+
 ## Shell and tooling traps
 
 - **`cmd | tee logfile; echo $?` captures `tee`'s exit code, not `cmd`'s.**
