@@ -5,6 +5,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 1.0.0 -Title "Finished: live-data desktop, services, and sources"
 #   powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 1.0.0 -Title "..." -DryRun
+#   ... -Unsigned   plain commit and annotated tag, for a repo without signing
+#                   (main's ruleset does not require signatures)
 #
 # Preconditions it checks: on main, clean tree, signing configured, tag unused,
 # Unreleased section non-empty, version line and [Unreleased] footer link
@@ -21,7 +23,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [Parameter(Mandatory)][string]$Title,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Unsigned
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,7 +45,9 @@ function FailRestore([string]$m) {
 
 if ((git rev-parse --abbrev-ref HEAD) -ne 'main') { Fail 'not on main' }
 if (git status --porcelain) { Fail 'working tree not clean; commit or stash first' }
-if ((git config --get commit.gpgsign) -ne 'true') { Fail 'signing not configured; run scripts/setup-signing.ps1' }
+if (-not $Unsigned -and (git config --get commit.gpgsign) -ne 'true') { Fail 'signing not configured; run scripts/setup-signing.ps1, or pass -Unsigned' }
+$signFlag = if ($Unsigned) { @() } else { @('-S') }
+$tagFlag = if ($Unsigned) { '-a' } else { '-s' }
 if (git tag --list $tag) { Fail "tag $tag already exists" }
 
 # Plan every edit in memory first.
@@ -94,10 +99,10 @@ if ($LASTEXITCODE -ne 0) { FailRestore 'gates failed; release edits left in the 
 # 4. Signed commit + tag
 git add Cargo.toml Cargo.lock CHANGELOG.md
 if ($LASTEXITCODE -ne 0) { FailRestore 'git add failed' }
-git commit -S -m "Release $tag"
+git commit @signFlag -m "Release $tag"
 if ($LASTEXITCODE -ne 0) { FailRestore 'git commit failed; nothing was committed' }
-git tag -s $tag -m "$tag $dash $Title"
-if ($LASTEXITCODE -ne 0) { Fail "release commit made but tagging failed; retry with: git tag -s $tag -m `"$tag $dash $Title`"" }
+git tag $tagFlag $tag -m "$tag $dash $Title"
+if ($LASTEXITCODE -ne 0) { Fail "release commit made but tagging failed; retry with: git tag $tagFlag $tag -m `"$tag $dash $Title`"" }
 Write-Host "Done locally. To publish:"
 Write-Host "  git push origin main"
 Write-Host "  git push origin $tag"
