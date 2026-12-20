@@ -16,6 +16,14 @@ pub use media::{Embed, embed_for, is_video_url};
 /// Canonical H3 resolution for region keys. Parents are derived, never stored.
 pub const H3_RESOLUTION: u8 = 3;
 
+/// The `h3_cell` of a [`LocationPrecision::Unlocated`] record: no region.
+///
+/// `0` is never a valid H3 index (every real index carries a non-zero mode
+/// field), so it cannot collide with a real cell. Bucket scoring skips it, so
+/// an unlocated record shades nothing; `validate` keeps the sentinel and the
+/// precision in lockstep.
+pub const UNLOCATED_H3_CELL: u64 = 0;
+
 /// Region-bucket width in seconds (6 hours). See docs/SCORING.md for why.
 pub const BUCKET_SECS: i64 = 6 * 3600;
 
@@ -58,6 +66,12 @@ pub enum SourceId {
     Bluesky,
     Telegram,
     Ucdp,
+    /// Police-recorded incident counts from US city open-data portals,
+    /// aggregated per city, day, and broad category before storage.
+    CityCrime,
+    /// Wikipedia's daily "Portal:Current events" rundown: one record per
+    /// sourced item, placed at the country it names (country precision).
+    Wikipedia,
 }
 
 impl SourceId {
@@ -71,6 +85,8 @@ impl SourceId {
             SourceId::Bluesky => "bluesky",
             SourceId::Telegram => "telegram",
             SourceId::Ucdp => "ucdp",
+            SourceId::CityCrime => "city_crime",
+            SourceId::Wikipedia => "wikipedia",
         }
     }
 
@@ -84,6 +100,8 @@ impl SourceId {
             "bluesky" => Some(SourceId::Bluesky),
             "telegram" => Some(SourceId::Telegram),
             "ucdp" => Some(SourceId::Ucdp),
+            "city_crime" => Some(SourceId::CityCrime),
+            "wikipedia" => Some(SourceId::Wikipedia),
             _ => None,
         }
     }
@@ -174,7 +192,11 @@ impl SignalFamily {
             SignalFamily::MediaAttention => matches!(kind, EventKind::NewsAttention),
             SignalFamily::RecordedEvent => matches!(
                 kind,
-                EventKind::Protest | EventKind::Conflict | EventKind::Disruption | EventKind::Other
+                EventKind::Protest
+                    | EventKind::Conflict
+                    | EventKind::Disruption
+                    | EventKind::Crime
+                    | EventKind::Other
             ),
             SignalFamily::OfficialAlert => matches!(kind, EventKind::Alert),
             SignalFamily::Chatter => matches!(kind, EventKind::Chatter),
@@ -344,6 +366,9 @@ pub enum EventKind {
     Protest,
     Conflict,
     Disruption,
+    /// Police-recorded crime reports, counted per city and day — a tally of
+    /// reports, never an individual incident.
+    Crime,
     Other,
     /// Aggregate social post volume.
     Chatter,
@@ -354,16 +379,29 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 8] = [
+    pub const ALL: [EventKind; 9] = [
         EventKind::NewsAttention,
         EventKind::Protest,
         EventKind::Conflict,
         EventKind::Disruption,
+        EventKind::Crime,
         EventKind::Other,
         EventKind::Chatter,
         EventKind::Alert,
         EventKind::Measurement,
     ];
+
+    /// Is this kind scored at all, given a family that is?
+    ///
+    /// The one kind-level exception to "scoring asks the family": city crime
+    /// records are police-recorded events, but each one is a city-wide daily
+    /// count pinned to a city centroid. Letting them into unrest or the
+    /// generic spike baseline would make a few US cities look permanently
+    /// busy and mix routine crime into a civil-unrest number. They render as
+    /// their own marker lane instead (docs/SIGNAL_MODEL.md).
+    pub fn enters_scoring(self) -> bool {
+        !matches!(self, EventKind::Crime)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -371,6 +409,7 @@ impl EventKind {
             EventKind::Protest => "protest",
             EventKind::Conflict => "conflict",
             EventKind::Disruption => "disruption",
+            EventKind::Crime => "crime",
             EventKind::Other => "other",
             EventKind::Chatter => "chatter",
             EventKind::Alert => "alert",
@@ -384,6 +423,7 @@ impl EventKind {
             "protest" => Some(EventKind::Protest),
             "conflict" => Some(EventKind::Conflict),
             "disruption" => Some(EventKind::Disruption),
+            "crime" => Some(EventKind::Crime),
             "other" => Some(EventKind::Other),
             "chatter" => Some(EventKind::Chatter),
             "alert" => Some(EventKind::Alert),
@@ -397,9 +437,11 @@ impl EventKind {
     pub fn family(self) -> SignalFamily {
         match self {
             EventKind::NewsAttention => SignalFamily::MediaAttention,
-            EventKind::Protest | EventKind::Conflict | EventKind::Disruption | EventKind::Other => {
-                SignalFamily::RecordedEvent
-            }
+            EventKind::Protest
+            | EventKind::Conflict
+            | EventKind::Disruption
+            | EventKind::Crime
+            | EventKind::Other => SignalFamily::RecordedEvent,
             EventKind::Chatter => SignalFamily::Chatter,
             EventKind::Alert => SignalFamily::OfficialAlert,
             EventKind::Measurement => SignalFamily::Measurement,
@@ -413,6 +455,7 @@ impl EventKind {
             EventKind::Protest => "Protest",
             EventKind::Conflict => "Conflict",
             EventKind::Disruption => "Disruption",
+            EventKind::Crime => "Crime",
             EventKind::Other => "Other",
             EventKind::Chatter => "Chatter",
             EventKind::Alert => "Alert",
@@ -422,9 +465,21 @@ impl EventKind {
 }
 
 /// How precisely the source geocoded this record.
+///
+/// Variants run coarsest to finest, so the derived ordering means "at least
+/// as precise as".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocationPrecision {
+    /// The source gave no place this crate can resolve. The record is kept
+    /// (it is still a real observation) but carries no location at all:
+    /// `lat`/`lon` are `0.0`, `country_iso` is empty, and `h3_cell` is
+    /// [`UNLOCATED_H3_CELL`]. It renders as neither a point nor a region.
+    ///
+    /// Only GDELT DOC (media attention) emits it today. A source in another
+    /// family that adopts it must also keep it out of that family's Daily
+    /// Events place lists (storage `digest_*` queries filter it by name).
+    Unlocated,
     Country,
     Admin1,
     City,
@@ -434,6 +489,7 @@ pub enum LocationPrecision {
 impl LocationPrecision {
     pub fn as_str(self) -> &'static str {
         match self {
+            LocationPrecision::Unlocated => "unlocated",
             LocationPrecision::Country => "country",
             LocationPrecision::Admin1 => "admin1",
             LocationPrecision::City => "city",
@@ -443,6 +499,7 @@ impl LocationPrecision {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
+            "unlocated" => Some(LocationPrecision::Unlocated),
             "country" => Some(LocationPrecision::Country),
             "admin1" => Some(LocationPrecision::Admin1),
             "city" => Some(LocationPrecision::City),
@@ -459,9 +516,17 @@ impl LocationPrecision {
         matches!(self, LocationPrecision::City | LocationPrecision::Exact)
     }
 
+    /// Does this record have a place at all? False only for
+    /// [`LocationPrecision::Unlocated`], which neither renders as a point nor
+    /// shades a region.
+    pub fn is_located(self) -> bool {
+        !matches!(self, LocationPrecision::Unlocated)
+    }
+
     /// Human-readable label for UI (tooltips, badges).
     pub fn label(self) -> &'static str {
         match self {
+            LocationPrecision::Unlocated => "No location",
             LocationPrecision::Country => "Country",
             LocationPrecision::Admin1 => "Admin-1",
             LocationPrecision::City => "City",
@@ -492,10 +557,12 @@ pub struct GeoTemporalEvent {
     pub location_precision: LocationPrecision,
     /// 0.0–1.0
     pub location_confidence: f32,
-    /// ISO 3166-1 alpha-3.
+    /// ISO 3166-1 alpha-3. Empty on a [`LocationPrecision::Unlocated`]
+    /// record (and on a GKG mention whose FIPS code is unknown).
     pub country_iso: String,
     pub admin1: Option<String>,
     /// H3 cell at [`H3_RESOLUTION`], stored as the raw u64 index.
+    /// [`UNLOCATED_H3_CELL`] on, and only on, an unlocated record.
     pub h3_cell: u64,
     /// How much of the family's own unit this record represents — articles,
     /// records, alerts, posts, or samples ([`SignalFamily::volume_unit`]).
@@ -528,6 +595,37 @@ impl GeoTemporalEvent {
                     self.kind.as_str(),
                     self.family.as_str()
                 ),
+            });
+        }
+        self.validate_location()
+    }
+
+    /// An unlocated record must carry no location at all, and the no-region
+    /// sentinel cell must mean exactly that. Either half drifting would let a
+    /// record shade a region it never named (product rule 3).
+    fn validate_location(&self) -> Result<(), NormalizeError> {
+        let unlocated = !self.location_precision.is_located();
+        if unlocated != (self.h3_cell == UNLOCATED_H3_CELL) {
+            return Err(NormalizeError::InvalidValue {
+                field: "h3_cell",
+                detail: format!(
+                    "precision `{}` with h3_cell {:#x}: the no-region cell is reserved \
+                     for unlocated records",
+                    self.location_precision.as_str(),
+                    self.h3_cell
+                ),
+            });
+        }
+        if unlocated
+            && (self.lat != 0.0
+                || self.lon != 0.0
+                || !self.country_iso.is_empty()
+                || self.admin1.is_some())
+        {
+            return Err(NormalizeError::InvalidValue {
+                field: "location_precision",
+                detail: "an unlocated record must not carry coordinates, a country, or an admin1"
+                    .into(),
             });
         }
         Ok(())
@@ -759,6 +857,14 @@ pub enum RawRecord {
     /// One event record (GeoJSON feature properties) from the UCDP GED API
     /// (M10, token-gated free access).
     UcdpJson(serde_json::Value),
+    /// One server-side aggregate row (city, day, category, count) from a
+    /// Socrata city police-incident dataset. Already a count when it arrives:
+    /// no incident row, address, or narrative is ever fetched.
+    CrimeJson(serde_json::Value),
+    /// One parsed item from a Wikipedia "Portal:Current events" day page:
+    /// category, topic trail, the item's one-line summary, and the outlet
+    /// links its editors cited. Built by the source's wikitext parser.
+    WikipediaItem(serde_json::Value),
     /// One GeoJSON alert feature from the NOAA/NWS active-alerts API (M5).
     NoaaAlertJson(serde_json::Value),
     /// One outage event from the IODA `/outages/events` API (keyless).
@@ -813,6 +919,8 @@ impl RawRecord {
             | RawRecord::GdeltDocJson(v)
             | RawRecord::AcledJson(v)
             | RawRecord::UcdpJson(v)
+            | RawRecord::CrimeJson(v)
+            | RawRecord::WikipediaItem(v)
             | RawRecord::NoaaAlertJson(v)
             | RawRecord::IodaEventJson(v) => v.to_string(),
             RawRecord::GdeltEventCsv(s) | RawRecord::GdeltGkgCsv(s) => s.clone(),
@@ -955,6 +1063,7 @@ mod tests {
             assert_eq!(EventKind::parse(k.as_str()), Some(k));
         }
         for p in [
+            LocationPrecision::Unlocated,
             LocationPrecision::Country,
             LocationPrecision::Admin1,
             LocationPrecision::City,
@@ -1160,10 +1269,40 @@ mod tests {
 
     #[test]
     fn precision_rendering_contract() {
+        assert!(!LocationPrecision::Unlocated.renders_as_point());
+        assert!(!LocationPrecision::Unlocated.is_located());
+        assert!(LocationPrecision::Country.is_located());
+        assert!(LocationPrecision::Unlocated < LocationPrecision::Country);
         assert!(!LocationPrecision::Country.renders_as_point());
         assert!(!LocationPrecision::Admin1.renders_as_point());
         assert!(LocationPrecision::City.renders_as_point());
         assert!(LocationPrecision::Exact.renders_as_point());
+    }
+
+    #[test]
+    fn validate_keeps_unlocated_and_the_sentinel_cell_in_lockstep() {
+        let mut ev = sample_event();
+        ev.location_precision = LocationPrecision::Unlocated;
+        // Still carrying the sample's real cell and coordinates.
+        assert!(ev.validate().is_err());
+
+        ev.h3_cell = UNLOCATED_H3_CELL;
+        ev.lat = 0.0;
+        ev.lon = 0.0;
+        ev.country_iso.clear();
+        ev.admin1 = None;
+        assert!(ev.validate().is_ok());
+
+        // A leftover country is a location.
+        ev.country_iso = "FRA".into();
+        assert!(ev.validate().is_err());
+        ev.country_iso.clear();
+
+        // The sentinel cell on a located record would hide it from every
+        // region; on the flip side it must never name a region.
+        let mut located = sample_event();
+        located.h3_cell = UNLOCATED_H3_CELL;
+        assert!(located.validate().is_err());
     }
 
     #[test]

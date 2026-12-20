@@ -62,8 +62,10 @@ jobs:
       matrix:
         features:
           [
-            "acled-live",
+            "workers/acled-live",
             "ucdp-live",
+            "crime-live",
+            "global-signal-desktop/wikipedia-live",
             "noaa-live",
             "ioda-live",
             "bluesky-live",
@@ -73,7 +75,7 @@ jobs:
             "global-signal-desktop/media-live",
             "global-signal-desktop/video-embed",
             "global-signal-desktop/tiles-live",
-            "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live",
+            "workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live",
           ]
     runs-on: ubuntu-latest
     steps:
@@ -136,6 +138,30 @@ jobs:
       - name: source-ucdp live mock suite
         run: cargo test -p source-ucdp --features live
 
+  # source-crime's `live` feature carries a mock Socrata portal suite
+  # (tests/live_mock.rs): count-only SoQL, the header-only app token,
+  # per-city partial failure, and 429 mapping. Keyless; no real network.
+  crime-live-mock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: source-crime live mock suite
+        run: cargo test -p source-crime --features live
+
+  # source-wikipedia's `live` feature carries a mock wiki suite
+  # (tests/live_mock.rs): the raw-page request, unpublished (404) days,
+  # and 429 mapping. Keyless; no real network.
+  wikipedia-live-mock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: source-wikipedia live mock suite
+        run: cargo test -p source-wikipedia --features live
+
   # daily-digest's `live` feature carries the Gemini mock-server suite
   # (tests/live_mock.rs): header auth, the schema travelling through the field
   # that actually enforces it, refusals, rate limits, and the assertion that
@@ -151,10 +177,9 @@ jobs:
         run: cargo test -p daily-digest --features live
 
   # media-search's `live` feature carries its own mock-server suite
-  # (tests/live_mock.rs): request shape per provider, response parsing, the
-  # moderation-label filter, and the per-provider failure reporting that keeps
-  # one throttled API from reading as "nothing happened here". Local socket
-  # only — no network, no credentials.
+  # (tests/live_mock.rs): the GDELT request shape, response parsing, and the
+  # named failure reporting that keeps one throttled API from reading as
+  # "nothing happened here". Local socket only — no network, no credentials.
   media-search-live-mock:
     runs-on: ubuntu-latest
     steps:
@@ -258,10 +283,22 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  # Runs natively instead of through EmbarkStudios/cargo-deny-action: that
+  # action's Docker image ships Rust 1.85 and has to fetch the
+  # rust-toolchain.toml pin inside the container on every run. Here the pin
+  # is installed from rust-toolchain.toml itself (no duplicated version), and
+  # cargo-deny 0.20.2 matches both the local gate and the version the action
+  # used to bundle. --all-features is a superset of the local
+  # `cargo deny check` (it also covers the worker-only live features).
   cargo-deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the rust-toolchain.toml pin
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          command: check
+          tool: cargo-deny@0.20.2
+      - run: cargo deny --all-features check

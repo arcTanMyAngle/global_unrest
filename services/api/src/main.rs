@@ -174,6 +174,10 @@ async fn main() -> anyhow::Result<()> {
             state.clone(),
             etag_middleware,
         ))
+        // Added after the etag layer so it is outside it: the page is static,
+        // and a snapshot-version ETag would pin a stale copy across an api
+        // upgrade until the next publish.
+        .route("/", get(dashboard_handler))
         .layer(middleware::from_fn(record_request_metrics))
         .layer(cors)
         .layer(CompressionLayer::new())
@@ -291,6 +295,20 @@ async fn record_request_metrics(request: Request, next: Next) -> Response {
 )]
 async fn metrics_handler(State(state): State<AppState>) -> String {
     state.metrics_handle.render()
+}
+
+/// The phone-friendly read-only dashboard (docs/API.md "Dashboard page"):
+/// one self-contained HTML file with no external resources, which reads
+/// `/health`, `/events`, and `/buckets` from this same origin. Not in the
+/// OpenAPI spec — it is a page, not a data route.
+async fn dashboard_handler() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("dashboard.html"),
+    )
 }
 
 async fn openapi_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -545,6 +563,25 @@ struct EventPointDto {
     /// Never comparable across families (docs/SIGNAL_MODEL.md).
     volume_count: u32,
     headline: Option<String>,
+    /// Source name (e.g. `"gdelt"`, `"ucdp"`), for per-row attribution.
+    source: String,
+    /// ISO 3166-1 alpha-3 country code of the row's location.
+    country_iso: String,
+    /// First-level subdivision name, when the source gave one.
+    admin1: Option<String>,
+    /// Theme tags attached by the source.
+    themes: Vec<String>,
+    /// Source article/record links (metadata only, never article bodies).
+    /// `video` marks a link `core_types::is_video_url` classifies as video.
+    links: Vec<EventLinkDto>,
+    /// Outlet domains that reported this row, for attribution.
+    outlet_domains: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct EventLinkDto {
+    url: String,
+    video: bool,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -615,7 +652,8 @@ async fn events(
         };
         let mut stmt = conn.prepare(&format!(
             "SELECT id, lat, lon, family, kind, location_role, location_precision,
-                    location_confidence, ts_epoch_s, volume_count, headline, themes
+                    location_confidence, ts_epoch_s, volume_count, headline, themes,
+                    source, country_iso, admin1, urls, outlet_domains
              FROM read_parquet('{events_glob}', hive_partitioning=1)
              WHERE ts_epoch_s >= ? AND ts_epoch_s < ?
                AND location_precision IN ('city', 'exact')
@@ -640,6 +678,11 @@ async fn events(
                     r.get::<_, i64>(9)?,
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, String>(11)?,
+                    r.get::<_, String>(12)?,
+                    r.get::<_, String>(13)?,
+                    r.get::<_, Option<String>>(14)?,
+                    r.get::<_, String>(15)?,
+                    r.get::<_, String>(16)?,
                 ))
             },
         )?;
@@ -658,6 +701,11 @@ async fn events(
                 volume,
                 headline,
                 themes_s,
+                source,
+                country_iso,
+                admin1,
+                urls_s,
+                outlets_s,
             ) = row?;
             let kind = EventKind::parse(&kind)
                 .ok_or_else(|| ApiError::Internal(format!("corrupt kind `{kind}`")))?;
@@ -671,11 +719,11 @@ async fn events(
             {
                 continue;
             }
-            if let Some(filter) = &themes {
-                let event_themes: Vec<String> = serde_json::from_str(&themes_s).unwrap_or_default();
-                if !event_themes.iter().any(|t| filter.contains(t)) {
-                    continue;
-                }
+            let event_themes: Vec<String> = serde_json::from_str(&themes_s).unwrap_or_default();
+            if let Some(filter) = &themes
+                && !event_themes.iter().any(|t| filter.contains(t))
+            {
+                continue;
             }
             let precision = LocationPrecision::parse(&precision)
                 .ok_or_else(|| ApiError::Internal(format!("corrupt precision `{precision}`")))?;
@@ -691,6 +739,19 @@ async fn events(
                 ts_epoch_s: ts,
                 volume_count: volume as u32,
                 headline,
+                source,
+                country_iso,
+                admin1,
+                themes: event_themes,
+                links: serde_json::from_str::<Vec<String>>(&urls_s)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|url| EventLinkDto {
+                        video: core_types::is_video_url(&url),
+                        url,
+                    })
+                    .collect(),
+                outlet_domains: serde_json::from_str(&outlets_s).unwrap_or_default(),
             });
         }
         // `kinds`/`themes` are filtered here in Rust (not SQL), so pagination

@@ -15,6 +15,7 @@
 //! makes that a continuous map, never a hole.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Pos2, TextureId};
@@ -299,7 +300,7 @@ impl TileLayer {
             .cache
             .get_or_build(key, || build_quads(tileset, visible, aff, textures));
         for mesh in meshes {
-            painter.add(egui::Shape::mesh(mesh.clone()));
+            painter.add(egui::Shape::mesh(Arc::clone(mesh)));
         }
         meshes.len()
     }

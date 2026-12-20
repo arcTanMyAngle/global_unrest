@@ -39,6 +39,13 @@ const PENT_Y1: f32 = 0.283_416;
 const PENT_X2: f32 = 0.539_089;
 const PENT_Y2: f32 = 0.741_992;
 
+/// Circumradius of an equal-area regular hexagon: its area is
+/// `(3*sqrt(3)/2) R^2`, so `R = sqrt(4 / (3*sqrt(3)))` for area 2.
+const HEX_R: f32 = 0.877383;
+/// `HEX_R / 2` and `HEX_R * cos(30°)` — the flat-top corner offsets.
+const HEX_X: f32 = 0.438691;
+const HEX_Y: f32 = 0.759836;
+
 /// Marker outline shape, one per live source that can produce point markers.
 ///
 /// Sources that are structurally region-only (NOAA, IODA — Admin1/Country
@@ -58,6 +65,8 @@ pub enum MarkerGlyph {
     /// Curated conflict events (UCDP GED) — same family as ACLED's diamond,
     /// so a distinct shape the legend can tell apart.
     Pentagon,
+    /// City police-recorded crime counts (open city portals).
+    Hexagon,
 }
 
 impl MarkerGlyph {
@@ -68,15 +77,18 @@ impl MarkerGlyph {
             SourceId::Bluesky => Self::TriangleUp,
             SourceId::Telegram => Self::TriangleDown,
             SourceId::Ucdp => Self::Pentagon,
+            SourceId::CityCrime => Self::Hexagon,
             // Region-only sources (and fixtures, which never enter the desktop
             // runtime) never render as points; see the type-level note.
-            SourceId::Noaa | SourceId::Ioda | SourceId::Fixtures => Self::Diamond,
+            SourceId::Noaa | SourceId::Ioda | SourceId::Wikipedia | SourceId::Fixtures => {
+                Self::Diamond
+            }
         }
     }
 
     /// Corner offsets in glyph-local units, y **screen-down**, wound
-    /// consistently so a triangle fan from vertex 0 is valid (all four glyphs
-    /// are convex).
+    /// consistently so a triangle fan from vertex 0 is valid (every glyph
+    /// is convex).
     pub fn unit_corners(self) -> &'static [[f32; 2]] {
         match self {
             Self::Diamond => &[[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]],
@@ -90,6 +102,15 @@ impl MarkerGlyph {
                 [-PENT_X2, PENT_Y2],
                 [-PENT_X1, -PENT_Y1],
             ],
+            // Flat-top, so it never reads as a diamond at marker size.
+            Self::Hexagon => &[
+                [-HEX_X, -HEX_Y],
+                [HEX_X, -HEX_Y],
+                [HEX_R, 0.0],
+                [HEX_X, HEX_Y],
+                [-HEX_X, HEX_Y],
+                [-HEX_R, 0.0],
+            ],
         }
     }
 
@@ -101,16 +122,18 @@ impl MarkerGlyph {
             Self::TriangleUp => "Bluesky (aggregate chatter)",
             Self::TriangleDown => "Telegram (aggregate chatter)",
             Self::Pentagon => "UCDP GED (curated conflict events)",
+            Self::Hexagon => "City crime (police-recorded daily counts)",
         }
     }
 
     /// Every glyph, in legend order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Diamond,
         Self::Square,
         Self::TriangleUp,
         Self::TriangleDown,
         Self::Pentagon,
+        Self::Hexagon,
     ];
 }
 
@@ -169,7 +192,12 @@ mod tests {
         let bs = MarkerGlyph::for_source(SourceId::Bluesky);
         let tg = MarkerGlyph::for_source(SourceId::Telegram);
         assert_ne!(bs, tg);
-        for other in [SourceId::Acled, SourceId::Gdelt, SourceId::Ucdp] {
+        for other in [
+            SourceId::Acled,
+            SourceId::Gdelt,
+            SourceId::Ucdp,
+            SourceId::CityCrime,
+        ] {
             let o = MarkerGlyph::for_source(other);
             assert_ne!(o, bs);
             assert_ne!(o, tg);
@@ -184,5 +212,26 @@ mod tests {
             MarkerGlyph::for_source(SourceId::Acled),
             MarkerGlyph::for_source(SourceId::Ucdp)
         );
+    }
+
+    #[test]
+    fn every_point_source_gets_its_own_shape() {
+        let point_sources = [
+            SourceId::Acled,
+            SourceId::Gdelt,
+            SourceId::Bluesky,
+            SourceId::Telegram,
+            SourceId::Ucdp,
+            SourceId::CityCrime,
+        ];
+        for (i, a) in point_sources.iter().enumerate() {
+            for b in &point_sources[i + 1..] {
+                assert_ne!(
+                    MarkerGlyph::for_source(*a),
+                    MarkerGlyph::for_source(*b),
+                    "{a:?} and {b:?} share a shape"
+                );
+            }
+        }
     }
 }

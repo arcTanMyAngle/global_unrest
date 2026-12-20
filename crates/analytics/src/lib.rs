@@ -101,8 +101,9 @@ pub fn aggregate_buckets(events: &[GeoTemporalEvent]) -> Vec<RegionBucket> {
 pub struct ScoreEvent {
     pub h3_cell: u64,
     pub ts_epoch_s: i64,
-    /// The observation axis. Every scoring decision below asks the family,
-    /// never the kind — see docs/SIGNAL_MODEL.md.
+    /// The observation axis. Every scoring decision below asks the family;
+    /// the only kind-level gate is [`EventKind::enters_scoring`] (city crime
+    /// counts are never scored) — see docs/SIGNAL_MODEL.md.
     pub family: SignalFamily,
     pub kind: EventKind,
     /// Volume in this family's own unit. Never summed across families.
@@ -220,6 +221,12 @@ pub fn score_buckets(events: &[ScoreEvent]) -> ScoredBuckets {
 
     let mut map: BTreeMap<(u64, i64), Accum<'_>> = BTreeMap::new();
     for ev in events {
+        // An unlocated record names no region, so it has no bucket to shade
+        // (docs/DATA_MODEL.md precision contract). It still counts wherever a
+        // location-free total is honest, e.g. the Daily Events attention facts.
+        if ev.h3_cell == core_types::UNLOCATED_H3_CELL {
+            continue;
+        }
         let bucket_start = bucket_start_epoch(ev.ts_epoch_s);
         let a = map.entry((ev.h3_cell, bucket_start)).or_default();
         let age = (bucket_start + BUCKET_SECS - ev.ts_epoch_s) as f64;
@@ -228,7 +235,7 @@ pub fn score_buckets(events: &[ScoreEvent]) -> ScoredBuckets {
         slot.0 += 1;
         slot.1 += u64::from(ev.volume_count);
 
-        if ev.family.enters_generic_spike() {
+        if ev.family.enters_generic_spike() && ev.kind.enters_scoring() {
             a.generic_count += 1;
         }
         // `article_count`, `source_count` and `distinct_outlets` are
@@ -251,7 +258,7 @@ pub fn score_buckets(events: &[ScoreEvent]) -> ScoredBuckets {
                 .att_theme_w_max
                 .max(scoring::theme_weight(ev.themes.iter().map(String::as_str)));
         }
-        if ev.family.enters_unrest() {
+        if ev.family.enters_unrest() && ev.kind.enters_scoring() {
             a.event_count += 1;
             a.evt_kind_w_max = a.evt_kind_w_max.max(scoring::kind_weight(ev.kind));
             a.evt_sev_sum += f64::from(ev.severity.unwrap_or(0.0));
@@ -706,6 +713,28 @@ mod tests {
             outlet_domains: vec![],
             urls: vec![],
         }
+    }
+
+    #[test]
+    fn unlocated_records_shade_no_region() {
+        // An unrecognised DOC `sourcecountry` yields a record with no place;
+        // it must create no bucket, family bucket, or baseline of its own.
+        let ts = 1_780_000_000;
+        let mut unlocated = score_ev(EventKind::NewsAttention, core_types::UNLOCATED_H3_CELL, ts);
+        unlocated.renders_as_point = false;
+        let located = score_ev(EventKind::NewsAttention, 10, ts);
+
+        let alone = score_buckets(std::slice::from_ref(&unlocated));
+        assert!(alone.buckets.is_empty());
+        assert!(alone.family_buckets.is_empty());
+        assert!(alone.baselines.is_empty());
+        assert!(alone.family_baselines.is_empty());
+
+        // Next to a located record it changes nothing about that region.
+        let with = score_buckets(&[located.clone(), unlocated]);
+        let without = score_buckets(&[located]);
+        assert_eq!(with.buckets, without.buckets);
+        assert_eq!(with.family_buckets, without.family_buckets);
     }
 
     #[test]

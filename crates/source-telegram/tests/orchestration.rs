@@ -18,8 +18,8 @@ use core_types::{RawRecord, SourceError};
 use media_search::{MediaQuery, Provider};
 use source_telegram::media::ChannelVideo;
 use source_telegram::{
-    ChannelOrchestrator, ChannelReader, FIRST_SWEEP_LIMIT, PER_CYCLE_LIMIT, allowed_channels,
-    search_all,
+    ChannelOrchestrator, ChannelReader, FIRST_SWEEP_LIMIT, PER_CHANNEL_DEADLINE, PER_CYCLE_LIMIT,
+    PeerCache, allowed_channels, search_all,
 };
 
 fn allowlist() -> Vec<source_telegram::Channel> {
@@ -82,6 +82,9 @@ struct Channel {
     /// Fail the read after streaming `history`, the way a mid-sweep network
     /// error does.
     fails: bool,
+    /// Never finish the read after streaming `history`, the way a stalled
+    /// connection or a long server flood wait does.
+    stalls: bool,
 }
 
 /// What the orchestration actually asked for on one call.
@@ -146,6 +149,9 @@ impl ChannelReader for FakeReader {
         let spec = self.spec(channel);
         for m in &spec.history {
             on_message(m.id, &m.text, m.date);
+        }
+        if spec.stalls {
+            std::future::pending::<()>().await;
         }
         if spec.fails {
             return Err(SourceError::Other(format!("@{channel} went away")));
@@ -287,7 +293,7 @@ async fn a_failing_channel_is_skipped_while_the_rest_still_roll_up() {
         );
     let core = orchestrator();
 
-    core.sweep_all(&reader).await;
+    let report = core.sweep_all(&reader).await;
 
     assert_eq!(
         reader.sweeps().len(),
@@ -296,9 +302,51 @@ async fn a_failing_channel_is_skipped_while_the_rest_still_roll_up() {
     );
     assert_eq!(core.mark(&dead), None);
     assert_eq!(core.mark(&live), Some(5));
+    // Skipped is not silent: the report counts it for the status line.
+    assert!(!report.all_unread());
+    assert_eq!(report.shortfall(), Some((1, allowlist().len())));
 
     let records = core.drain_completed(ts(OPEN_WINDOW_NOW));
     assert_eq!(records.len(), 1);
+}
+
+#[tokio::test]
+async fn a_full_sweep_reports_no_shortfall() {
+    let report = orchestrator().sweep_all(&FakeReader::default()).await;
+    assert_eq!(report.total, allowlist().len());
+    assert_eq!(report.unread, 0);
+    assert!(!report.all_unread());
+    assert_eq!(report.shortfall(), None);
+}
+
+/// Every channel failing must not read as a healthy empty cycle: the
+/// report says nothing was read and carries the first error, which
+/// `TelegramSource::fetch` returns so the scheduler degrades and backs off.
+#[tokio::test]
+async fn every_channel_failing_reports_nothing_read_with_the_first_error() {
+    let reader = FakeReader::default().everywhere(Channel {
+        fails: true,
+        ..Channel::default()
+    });
+    let report = orchestrator().sweep_all(&reader).await;
+    assert!(report.all_unread());
+    assert_eq!(report.shortfall(), None, "nothing read is not partial");
+    let err = report.into_error();
+    assert!(
+        err.to_string().contains(&channel_name(0)),
+        "the first channel's error is kept: {err}"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_channel_list_is_not_a_failure() {
+    let core = ChannelOrchestrator::with_channels(
+        ChatterAccumulator::from_bundled(WINDOW_SECS).unwrap(),
+        Vec::new(),
+    );
+    let report = core.sweep_all(&FakeReader::default()).await;
+    assert!(!report.all_unread());
+    assert_eq!(report.shortfall(), None);
 }
 
 #[tokio::test]
@@ -320,6 +368,203 @@ async fn messages_seen_before_a_mid_sweep_failure_stay_counted() {
     // mark advances even though the read ended badly.
     assert_eq!(core.mark(&channel), Some(5));
     assert_eq!(core.drain_completed(ts(OPEN_WINDOW_NOW)).len(), 1);
+}
+
+// --- the per-channel deadline ---------------------------------------------
+
+/// A read that never finishes must not hold the sweep — every other feed
+/// shares its thread — and what it delivered before the deadline must be
+/// counted exactly once.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_channel_is_cut_off_at_the_deadline_without_double_counting() {
+    let stalled = channel_name(0);
+    let reader = FakeReader::default().with(
+        &stalled,
+        Channel {
+            history: vec![
+                msg(5, "protest in Kyiv", FINISHED_MESSAGE_TS),
+                msg(6, "protest in Kyiv", FINISHED_MESSAGE_TS),
+            ],
+            stalls: true,
+            ..Channel::default()
+        },
+    );
+    let core = orchestrator();
+
+    let started = tokio::time::Instant::now();
+    core.sweep_all(&reader).await;
+    let waited = started.elapsed();
+
+    assert!(waited >= PER_CHANNEL_DEADLINE, "cut off early: {waited:?}");
+    assert!(
+        waited < PER_CHANNEL_DEADLINE * 2,
+        "held too long: {waited:?}"
+    );
+    assert_eq!(
+        reader.sweeps().len(),
+        1,
+        "a timeout ends the sweep instead of trying every later channel"
+    );
+    assert_eq!(core.mark(&stalled), Some(6), "the mark covers what arrived");
+
+    // Next cycle the channel answers normally. It is asked only for what
+    // came after the mark, so the two messages are not delivered again.
+    let recovered = FakeReader::default();
+    core.sweep_all(&recovered).await;
+    assert_eq!(recovered.sweeps().len(), allowlist().len());
+    assert_eq!(recovered.sweep_of(&stalled).after, Some(6));
+
+    let records = core.drain_completed(ts(OPEN_WINDOW_NOW));
+    assert_eq!(records.len(), 1);
+    let RawRecord::ChatterRollup(rollup) = &records[0] else {
+        panic!("expected a chatter rollup");
+    };
+    assert_eq!(rollup.post_count, 2, "each message counted exactly once");
+}
+
+/// A stalled connection stalls every channel. The sweep must give up after
+/// the first deadline rather than spend one deadline per channel on the
+/// thread every other feed shares.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_connection_costs_one_deadline_not_one_per_channel() {
+    let reader = FakeReader::default().everywhere(Channel {
+        stalls: true,
+        ..Channel::default()
+    });
+    let core = orchestrator();
+
+    let started = tokio::time::Instant::now();
+    let report = core.sweep_all(&reader).await;
+    let waited = started.elapsed();
+
+    assert!(waited >= PER_CHANNEL_DEADLINE, "cut off early: {waited:?}");
+    assert!(
+        waited < PER_CHANNEL_DEADLINE * 2,
+        "spent more than one deadline: {waited:?}"
+    );
+    let asked: Vec<String> = reader.sweeps().into_iter().map(|c| c.channel).collect();
+    assert_eq!(asked, vec![channel_name(0)]);
+    // The timed-out channel and every one it deferred are unread.
+    assert!(report.all_unread(), "{report:?}");
+    assert!(
+        report
+            .into_error()
+            .to_string()
+            .contains("no telegram channel answered")
+    );
+}
+
+/// A channel that always stalls ends each sweep early, but the next sweep
+/// starts just past it, so the channels listed after it still get read.
+#[tokio::test(start_paused = true)]
+async fn an_always_stalling_channel_does_not_starve_the_ones_after_it() {
+    let stuck = channel_name(0);
+    let after = channel_name(1);
+    let reader = FakeReader::default().with(
+        &stuck,
+        Channel {
+            stalls: true,
+            ..Channel::default()
+        },
+    );
+    let core = orchestrator();
+
+    core.sweep_all(&reader).await;
+    core.sweep_all(&reader).await;
+
+    let asked: Vec<String> = reader.sweeps().into_iter().map(|c| c.channel).collect();
+    let n = allowlist().len();
+    // First sweep: only the stuck channel. Second: every other channel in
+    // list order, then the stuck one last.
+    assert_eq!(asked.len(), 1 + n);
+    assert_eq!(asked[0], stuck);
+    assert_eq!(asked[1], after);
+    assert_eq!(asked[n], stuck);
+}
+
+// --- the resolved-address cache --------------------------------------------
+
+/// Resolves through a [`PeerCache`] the way `live.rs` does, recording every
+/// lookup that actually went to the (fake) server.
+#[derive(Default)]
+struct ResolvingReader {
+    peers: PeerCache<String>,
+    resolves: RefCell<Vec<String>>,
+    /// A channel the server reports as not found.
+    missing: Option<String>,
+}
+
+impl ResolvingReader {
+    fn resolves_of(&self, channel: &str) -> usize {
+        self.resolves
+            .borrow()
+            .iter()
+            .filter(|name| *name == channel)
+            .count()
+    }
+}
+
+impl ChannelReader for ResolvingReader {
+    async fn sweep_history(
+        &self,
+        channel: &str,
+        _after: Option<i32>,
+        _limit: usize,
+        _on_message: &mut dyn FnMut(i32, &str, DateTime<Utc>),
+    ) -> Result<(), SourceError> {
+        self.peers
+            .get_or_resolve(channel, || async {
+                self.resolves.borrow_mut().push(channel.to_owned());
+                let found = self.missing.as_deref() != Some(channel);
+                Ok(found.then(|| format!("peer:{channel}")))
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn search_videos(
+        &self,
+        _channel: &str,
+        _text: &str,
+        _query: &MediaQuery,
+    ) -> Result<Vec<ChannelVideo>, SourceError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn usernames_resolve_once_per_session_not_once_per_sweep() {
+    let reader = ResolvingReader::default();
+    let core = orchestrator();
+
+    core.sweep_all(&reader).await;
+    core.sweep_all(&reader).await;
+    core.sweep_all(&reader).await;
+
+    assert_eq!(reader.resolves.borrow().len(), allowlist().len());
+}
+
+#[tokio::test]
+async fn a_forgotten_or_missing_channel_resolves_again_next_sweep() {
+    let missing = channel_name(1);
+    let reader = ResolvingReader {
+        missing: Some(missing.clone()),
+        ..ResolvingReader::default()
+    };
+    let core = orchestrator();
+    let stale = channel_name(0);
+
+    core.sweep_all(&reader).await;
+    reader.peers.forget(&stale);
+    core.sweep_all(&reader).await;
+
+    assert_eq!(
+        reader.resolves_of(&stale),
+        2,
+        "a stale address is re-resolved"
+    );
+    assert_eq!(reader.resolves_of(&missing), 2, "absence is not cached");
+    assert_eq!(reader.resolves_of(&channel_name(2)), 1);
 }
 
 // --- draining ----------------------------------------------------------

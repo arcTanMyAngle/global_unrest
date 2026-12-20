@@ -21,13 +21,15 @@ pub use alerts::{ALERT_MAX_CELLS, AlertLayer};
 pub use basemap::BasemapLayer;
 pub use glyph::MarkerGlyph;
 pub use graticule::GraticuleLayer;
-pub use halo::HaloLayer;
+pub use halo::{HaloLayer, halo_repaint_interval};
 pub use heatmap::HeatmapLayer;
 pub use markers::{MarkerInput, MarkerLayer, marker_half_px};
 pub use tiles::{
     TileId, TileLayer, TileMatrixSet, VISIBLE_TILE_CAP, VisibleTile, select_level_for_viewport,
     visible_tiles,
 };
+
+use std::sync::Arc;
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Pos2};
@@ -68,6 +70,8 @@ pub struct MapStyle {
     pub marker_conflict: Color32,
     pub marker_disruption: Color32,
     pub marker_other: Color32,
+    /// City crime count markers (lime, distinct from protest amber).
+    pub marker_crime: Color32,
     pub marker_attention: Color32,
     /// Official alerts. Deliberately close to `alert_outline` so a point and
     /// the shaded alert area it belongs to read as the same signal.
@@ -110,6 +114,7 @@ impl Default for MapStyle {
             marker_conflict: Color32::from_rgb(255, 92, 92),
             marker_disruption: Color32::from_rgb(96, 176, 255),
             marker_other: Color32::from_rgb(158, 158, 170),
+            marker_crime: Color32::from_rgb(200, 214, 72),
             marker_attention: Color32::from_rgb(186, 130, 255),
             marker_alert: Color32::from_rgb(120, 208, 236),
             marker_chatter: Color32::from_rgb(104, 206, 168),
@@ -128,6 +133,7 @@ impl MapStyle {
             Protest => self.marker_protest,
             Conflict => self.marker_conflict,
             Disruption => self.marker_disruption,
+            Crime => self.marker_crime,
             NewsAttention => self.marker_attention,
             Alert => self.marker_alert,
             Chatter => self.marker_chatter,
@@ -307,9 +313,13 @@ impl GeoMesh {
 
 /// Per-layer cache of screen-space meshes, invalidated when the affine (or
 /// the layer's own data version) changes.
+///
+/// Meshes are held behind [`Arc`] so a cached frame paints with a refcount
+/// bump (`Shape::mesh(Arc::clone(m))`) rather than deep-copying every vertex
+/// and index buffer into the painter each frame.
 pub struct MeshCache {
     key: u64,
-    meshes: Vec<Mesh>,
+    meshes: Vec<Arc<Mesh>>,
 }
 
 impl Default for MeshCache {
@@ -323,9 +333,9 @@ impl Default for MeshCache {
 
 impl MeshCache {
     /// Rebuild via `build` when `key` changed; otherwise reuse.
-    pub fn get_or_build(&mut self, key: u64, build: impl FnOnce() -> Vec<Mesh>) -> &[Mesh] {
+    pub fn get_or_build(&mut self, key: u64, build: impl FnOnce() -> Vec<Mesh>) -> &[Arc<Mesh>] {
         if self.key != key {
-            self.meshes = build();
+            self.meshes = build().into_iter().map(Arc::new).collect();
             self.key = key;
         }
         &self.meshes
@@ -451,5 +461,16 @@ mod tests {
             });
         }
         assert_eq!(builds, 2);
+    }
+
+    #[test]
+    fn mesh_cache_hit_shares_meshes_without_copying() {
+        let mut cache = MeshCache::default();
+        let first = Arc::clone(&cache.get_or_build(7, || vec![Mesh::default()])[0]);
+        let shape = egui::Shape::mesh(Arc::clone(&cache.get_or_build(7, Vec::new)[0]));
+        let egui::Shape::Mesh(painted) = shape else {
+            panic!("expected a mesh shape");
+        };
+        assert!(Arc::ptr_eq(&first, &painted));
     }
 }

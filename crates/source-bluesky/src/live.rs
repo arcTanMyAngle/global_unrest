@@ -22,6 +22,13 @@ use crate::{JETSTREAM_ENDPOINTS, MessageOutcome, observe_message, subscribe_url}
 const RECONNECT_MIN_SECS: u64 = 2;
 const RECONNECT_MAX_SECS: u64 = 300;
 
+/// Upper bound on one connect: TCP, TLS, and the WebSocket upgrade together.
+///
+/// Without it an unanswered connect holds the task for the OS default (about
+/// 21 s on Windows) and a stalled TLS or upgrade handshake holds it forever.
+/// A timed-out connect is an ordinary failed attempt and takes the backoff.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// How often the stream task logs aggregate progress. Counts only — the log
 /// never names a post, an author, or a place-level count.
 const STATS_EVERY_MSGS: u64 = 50_000;
@@ -53,9 +60,10 @@ pub struct BlueskySource {
 /// A running socket task and the switch that stops it.
 struct StreamTask {
     handle: tokio::task::JoinHandle<()>,
-    /// Watched by both the read loop and the reconnect sleep, so a stop is
-    /// noticed at either - a source switched off during a five-minute
-    /// backoff must not keep the task alive until that sleep expires.
+    /// Watched by the connect, the read loop, and the reconnect sleep, so a
+    /// stop is noticed at any of them - a source switched off during a
+    /// five-minute backoff or a stalled handshake must not keep the task
+    /// alive until that wait ends.
     stop: watch::Sender<bool>,
 }
 
@@ -274,9 +282,20 @@ async fn run_once(
     // The stream is not split: `WebSocketStream` answers protocol pings
     // itself while it is being polled, and a split read half would leave
     // pongs unflushed on a connection that only ever reads.
-    let (mut socket, _response) = tokio_tungstenite::connect_async(&url)
-        .await
-        .map_err(|e| SourceError::Http(format!("jetstream connect: {e}")))?;
+    //
+    // The connect races the stop signal. `stop_stream` awaits this task, and
+    // the desktop's ingest worker awaits `stop_stream` inline, so a connect
+    // that ignored stop would park every source behind a reconnecting socket.
+    let (mut socket, _response) = tokio::select! {
+        biased;
+        _ = stop.changed() => return Ok(Closed::Stopped),
+        connected = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url)) => connected
+            .map_err(|_| SourceError::Http(format!(
+                "jetstream connect timed out after {}s",
+                CONNECT_TIMEOUT.as_secs()
+            )))?
+            .map_err(|e| SourceError::Http(format!("jetstream connect: {e}")))?,
+    };
     tracing::info!(endpoint, "bluesky jetstream connected");
 
     let mut messages: u64 = 0;

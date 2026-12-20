@@ -7,13 +7,18 @@ description: Verify a Live Earth Signals change end-to-end — quality gates, th
 
 Run from the workspace root, in this order:
 
-## 1. Quality gates (always — CI runs exactly these)
+## 1. Quality gates (always)
 
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+```powershell
+# fast pass: fmt, clippy, workspace tests
+powershell -ExecutionPolicy Bypass -File scripts/gates.ps1 -Quick
+# before committing: the full CLAUDE.md gate list plus the
+# no-default-features union — what CI runs
+powershell -ExecutionPolicy Bypass -File scripts/gates.ps1 -Matrix
 ```
+
+Read only the printed PASS/FAIL table (exit code = number of failed steps).
+Open `target/gates/<step>.log` only for a step that failed.
 
 ## 2. Headless E2E (data-path changes: core-types, geo-utils, sources, analytics, storage)
 
@@ -24,9 +29,11 @@ cargo test -p global-signal-desktop --test pipeline
 This drives real fixtures → fetch → normalize → DuckDB → queries and
 asserts: >10k events, exactly 2 planted normalization failures reach
 `ingest_log`, extent ≈ 35 days, **SQL bucket aggregation equals
-`analytics::aggregate_buckets` row-for-row**, no coarse-precision rows
-returned as points, region detail is populated, and re-ingest fully
-deduplicates. If you change bucket semantics, fixtures, or the events
+`analytics::aggregate_buckets` row-for-row**, every score component in
+[0, 1], cold-start buckets (first 7 days) flagged with a neutral spike, the
+scripted Paris spike clears 0.8 against persisted 28-day baselines, no
+coarse-precision rows returned as points, region detail is populated, and
+re-ingest fully deduplicates. If you change bucket semantics, fixtures, or the events
 schema, this test is the contract — update it deliberately, never loosen it
 to pass.
 

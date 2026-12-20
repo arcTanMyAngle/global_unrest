@@ -3,15 +3,18 @@
 **Status:** Accepted. Item 1 (Telegram classified packs) is implemented as of
 2026-09-09 — runtime and schema only; pack *contents* (non-neutral handles)
 still require the per-channel terms verification below before landing. Items
-2–4 remain scoped, not built.
+2–4 remain scoped, not built. The Bluesky leg described below was removed
+on 2026-12-18 after Bluesky closed keyless `searchPosts`; the page now runs
+GDELT plus, when configured, Telegram.
 **Scope:** the Media page's on-demand lookup (CLAUDE.md product rule 7,
 docs/SAFETY_AND_PRIVACY.md "On-demand media lookup").
 
 ## Context
 
 The Media page answers one question, only when a person asks it: *"show me
-footage published about this place in this time window."* Today that question
-is served by three legs, all on-demand, all transient, none persisted:
+footage published about this place in this time window."* That question
+was served by three legs (Bluesky since removed, see Status), all on-demand,
+all transient, none persisted:
 
 - **GDELT** DOC 2.0, domain-restricted to video hosts — news outlets' mirrored
   video.
@@ -115,7 +118,7 @@ attribution when it differs from neutral.
 
 ### 4. Nostr + fediverse video posts — ACCEPT behind an experimental flag
 
-- A new Media leg with the same shape as Bluesky: place-scoped, time-bounded,
+- A new Media leg with the same shape as the former Bluesky leg: place-scoped, time-bounded,
   capped, transient, public video only (native media or link cards to video
   hosts).
 - Nostr: verify event signatures before showing anything (sybil/spam risk is
@@ -158,7 +161,7 @@ exposure, or watch-page stream extraction to the Media page.
    the class must be visible, not buried in a tooltip.
 3. Whether the Nostr/Mastodon Media leg earns its complexity, or whether
    those sources land as **ingest-only** first and the Media page stays on
-   GDELT + Bluesky + Telegram.
+   GDELT + Telegram.
 4. Proxy routing for the new legs (`LES_SOCKS5_PROXY`, fail-closed) — the
    transport note in ROADMAP applies to every new network leg.
 

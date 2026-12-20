@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Earth Signals">
+<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111418" media="(prefers-color-scheme: dark)">
+<title>Live Earth Signals</title>
+<!--
+  Read-only phone dashboard served by services/api at GET /. Self-contained:
+  no CDN, fonts, or third-party requests; it reads /health and /events from
+  this same origin only. Tapping a row expands its stored source links and
+  outbound news/video search links; nothing is fetched until the person taps. Families are shown one at a time and never merged
+  (CLAUDE.md rule 1); /events only returns city/exact rows (rule 3).
+-->
+<style>
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --text: #15181d; --muted: #5d6673;
+  --line: #e2e5ea; --accent: #1f5fbf; --accent-text: #ffffff;
+  --warn-bg: #fff4d6; --warn-text: #6b4d00; --err-bg: #fde3e3; --err-text: #7a1d1d;
+  --k-conflict: #b3261e; --k-protest: #c25e00; --k-disruption: #6a4fb3;
+  --k-other: #5d6673; --k-news: #1f5fbf; --k-alert: #a1003d; --k-chatter: #2f7a5b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --surface: #1a1e24; --text: #e8eaee; --muted: #9aa3ae;
+    --line: #2a3038; --accent: #6fa3ff; --accent-text: #0b1220;
+    --warn-bg: #3a2f10; --warn-text: #f3d48a; --err-bg: #3d1717; --err-text: #f4b4b4;
+    --k-conflict: #ff8a80; --k-protest: #ffb366; --k-disruption: #b7a3ff;
+    --k-other: #9aa3ae; --k-news: #8ab4ff; --k-alert: #ff8fb8; --k-chatter: #7fd4ad;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+header {
+  position: sticky; top: 0; z-index: 2; background: var(--bg);
+  padding: 12px 16px 8px; border-bottom: 1px solid var(--line);
+}
+.top { display: flex; align-items: center; gap: 12px; }
+h1 { font-size: 18px; margin: 0; flex: 1; }
+#status { font-size: 13px; color: var(--muted); margin-top: 2px; }
+button {
+  font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 999px;
+  min-height: 36px; padding: 0 14px; cursor: pointer;
+}
+button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button:disabled { opacity: .5; }
+.row-scroll { display: flex; gap: 8px; overflow-x: auto; padding-top: 8px; scrollbar-width: none; }
+.row-scroll::-webkit-scrollbar { display: none; }
+.row-scroll button, .row-wrap button { flex: none; font-size: 14px; }
+.row-wrap { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
+main { padding: 12px 16px 24px; }
+.banner { border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 14px; }
+.banner.warn { background: var(--warn-bg); color: var(--warn-text); }
+.banner.err { background: var(--err-bg); color: var(--err-text); }
+.note { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font-size: 14px; }
+.chip b { font-variant-numeric: tabular-nums; }
+ul { list-style: none; margin: 0; padding: 0; }
+li.ev {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  margin-bottom: 8px;
+}
+li.ev summary { list-style: none; cursor: pointer; padding: 10px 12px; -webkit-tap-highlight-color: transparent; }
+li.ev summary::-webkit-details-marker { display: none; }
+li.ev summary::after { content: "Details ▾"; display: block; font-size: 12px; color: var(--accent); margin-top: 4px; }
+li.ev details[open] summary::after { content: "Hide ▴"; }
+.detail { border-top: 1px solid var(--line); padding: 10px 12px 12px; font-size: 14px; }
+.detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; margin: 0 0 10px; }
+.detail dt { color: var(--muted); }
+.detail dd { margin: 0; overflow-wrap: anywhere; }
+.detail h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 6px; }
+.links a { display: block; padding: 8px 0; color: var(--accent); overflow-wrap: anywhere; text-decoration: none; border-bottom: 1px solid var(--line); }
+.links a:last-child { border-bottom: 0; }
+.links .tag { font-size: 12px; font-weight: 600; margin-right: 6px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions a {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px;
+  border: 1px solid var(--line); border-radius: 999px; color: var(--text);
+  text-decoration: none; font-size: 14px; background: var(--bg);
+}
+.fine { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--muted); }
+.kind { font-weight: 600; }
+.kind::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
+.headline { margin: 4px 0; overflow-wrap: anywhere; }
+.headline.none { color: var(--muted); font-style: italic; }
+.empty { color: var(--muted); text-align: center; padding: 24px 0; }
+#more { width: 100%; margin-top: 4px; }
+footer { font-size: 12px; color: var(--muted); padding: 8px 16px 24px; }
+footer p { margin: 0 0 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>Live Earth Signals</h1>
+    <button id="refresh" type="button" aria-label="Refresh">Refresh</button>
+  </div>
+  <div id="status">Loading…</div>
+  <div class="row-wrap" id="families" role="group" aria-label="Signal family"></div>
+  <div class="row-scroll" id="windows" role="group" aria-label="Time window"></div>
+</header>
+<main>
+  <div id="banner"></div>
+  <p class="note" id="family-note"></p>
+  <h2 id="countries-title" hidden></h2>
+  <div class="chips" id="countries"></div>
+  <h2 id="list-title" hidden></h2>
+  <ul id="list"></ul>
+  <button id="more" type="button" hidden>Load more</button>
+</main>
+<footer>
+  <p>Read-only view of this machine's latest published snapshot. Each tab is a
+  separate kind of signal; counts are never comparable across tabs. Only
+  city-precision rows appear here; country-level signals are not listed.</p>
+  <p>Data: The GDELT Project; UCDP Georeferenced Event Dataset (Uppsala
+  Conflict Data Program); NOAA/National Weather Service; IODA (Georgia Tech).
+  ACLED rows are withheld unless the API runs with LES_API_ALLOW_ACLED.</p>
+</footer>
+<script>
+"use strict";
+// Each family is queried on its own via `kinds` (never combined).
+const FAMILIES = [
+  { id: "events", label: "Events", kinds: "conflict,protest,disruption,other",
+    note: "Discrete occurrences recorded by an event dataset. A record is a report, not verified ground truth." },
+  { id: "media", label: "Media attention", kinds: "news_attention",
+    note: "Press coverage of a place. This measures attention, not what happened there." },
+  { id: "alerts", label: "Official alerts", kinds: "alert",
+    note: "Hazard alerts issued by an authority for an area it covers." },
+  { id: "chatter", label: "Chatter", kinds: "chatter",
+    note: "Aggregate public post volume only. Usually country-level, so often empty here." },
+];
+const WINDOWS = [
+  { id: "6h", label: "6 h", secs: 6 * 3600 },
+  { id: "24h", label: "24 h", secs: 24 * 3600 },
+  { id: "7d", label: "7 days", secs: 7 * 86400 },
+];
+const KIND_LABEL = {
+  conflict: "Conflict", protest: "Protest", disruption: "Disruption", other: "Other event",
+  news_attention: "News attention", alert: "Alert", chatter: "Chatter", measurement: "Measurement",
+};
+const KIND_COLOR = {
+  conflict: "--k-conflict", protest: "--k-protest", disruption: "--k-disruption", other: "--k-other",
+  news_attention: "--k-news", alert: "--k-alert", chatter: "--k-chatter", measurement: "--k-other",
+};
+const VOLUME_UNIT = {
+  media_attention: ["article", "articles"], recorded_event: ["record", "records"],
+  official_alert: ["alert", "alerts"], chatter: ["post", "posts"],
+};
+const PAGE = 100;
+const AUTO_REFRESH_MS = 5 * 60 * 1000;
+
+const $ = (id) => document.getElementById(id);
+// `open` keeps expanded rows expanded across the auto refresh, which also
+// fires when the tab regains focus after following an outbound link.
+const state = { family: "events", win: "24h", rows: [], total: 0, end: 0, loading: false, open: new Set() };
+try {
+  state.family = localStorage.getItem("les.family") || state.family;
+  state.win = localStorage.getItem("les.window") || state.win;
+} catch (_) { /* storage unavailable: defaults are fine */ }
+if (!FAMILIES.some((f) => f.id === state.family)) state.family = "events";
+if (!WINDOWS.some((w) => w.id === state.win)) state.win = "24h";
+
+function remember(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* ignore */ } }
+
+function el(tag, attrs, text) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function ago(epochS) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - epochS);
+  if (s < 90) return "just now";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  if (s < 129600) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+
+function renderToggles() {
+  const fam = $("families"); fam.replaceChildren();
+  for (const f of FAMILIES) {
+    const b = el("button", { type: "button", "aria-pressed": String(f.id === state.family) }, f.label);
+    b.onclick = () => { state.family = f.id; remember("les.family", f.id); renderToggles(); load(true); };
+    fam.append(b);
+  }
+  const win = $("windows"); win.replaceChildren();
+  for (const w of WINDOWS) {
+    const b = el("button", { type: "button", "aria-pressed": String(w.id === state.win) }, w.label);
+    b.onclick = () => { state.win = w.id; remember("les.window", w.id); renderToggles(); load(true); };
+    win.append(b);
+  }
+  $("family-note").textContent = FAMILIES.find((f) => f.id === state.family).note;
+}
+
+function banner(kind, text) {
+  const box = $("banner"); box.replaceChildren();
+  if (text) box.append(el("div", { class: "banner " + kind }, text));
+}
+
+async function getJson(path) {
+  // `no-cache` revalidates with the snapshot ETag, so an unchanged snapshot
+  // costs a 304 rather than a full body.
+  const resp = await fetch(path, { cache: "no-cache" });
+  if (!resp.ok) {
+    const err = new Error("HTTP " + resp.status);
+    err.status = resp.status;
+    throw err;
+  }
+  return resp.json();
+}
+
+async function loadHealth() {
+  try {
+    const h = await getJson("/health");
+    const age = h.snapshot_age_s;
+    $("status").textContent = "Snapshot published " + ago(Math.floor(Date.now() / 1000) - age);
+    banner(h.stale ? "warn" : "", h.stale
+      ? "This snapshot is over an hour old. The worker may be paused, offline, or stopped."
+      : "");
+    return true;
+  } catch (e) {
+    $("status").textContent = "No data";
+    banner("err", e.status === 503
+      ? "No snapshot has been published yet. Start the worker (docker compose up) and wait for its first cycle."
+      : "Can't reach the API (" + e.message + "). Check that the PC is on and on the same Wi-Fi.");
+    return false;
+  }
+}
+
+function renderCountries() {
+  const counts = new Map();
+  for (const r of state.rows) counts.set(r.country_iso, (counts.get(r.country_iso) || 0) + 1);
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 12);
+  const box = $("countries"); box.replaceChildren();
+  const title = $("countries-title");
+  title.hidden = top.length === 0;
+  title.textContent = "Countries in the " + state.rows.length + " most recent rows";
+  for (const [iso, n] of top) {
+    const chip = el("span", { class: "chip" }, iso + " ");
+    chip.append(el("b", {}, String(n)));
+    box.append(chip);
+  }
+}
+
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch (_) { return url; }
+}
+
+function outLink(href, text) {
+  return el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+}
+
+// GDELT gives admin1 as a FIPS-style code ("IN19"), which means nothing to a
+// reader or a search engine; only show admin1 when it reads as a name.
+function placeOf(r) {
+  const admin = r.admin1 && !/^[A-Z]{2}[0-9A-Z]{1,3}$/.test(r.admin1) ? r.admin1 : null;
+  return [admin, r.country_iso].filter(Boolean).join(", ");
+}
+
+// Most GDELT rows carry no headline, but news URLs usually end in a readable
+// slug ("/hindu-outfit-activist-alleges-assault-by-mob/article71640748.ece").
+// Derived only from the stored URL; shown as a guess, never as the headline.
+function slugTitle(r) {
+  for (const l of r.links || []) {
+    let path;
+    try { path = new URL(l.url).pathname; } catch (_) { continue; }
+    let best = "";
+    for (const seg of path.split("/")) {
+      let text = seg;
+      try { text = decodeURIComponent(seg); } catch (_) { /* keep raw segment */ }
+      const words = text.replace(/\.[a-z0-9]{2,5}$/i, "")
+        .split(/[-_+]+/).filter((w) => /[a-z]/i.test(w) && !/^\d+$/.test(w) && !/^(article|story|news|index)\d*$/i.test(w));
+      if (words.length >= 3 && words.join(" ").length > best.length) best = words.join(" ");
+    }
+    if (best) return best.charAt(0).toUpperCase() + best.slice(1);
+  }
+  return null;
+}
+
+// Search terms for the outbound news/video searches: the headline, else the
+// URL-slug title, else place + kind. These only build links the person taps;
+// the API itself never runs a media search (Media-page hits stay desktop-only).
+function searchTerms(r) {
+  const t = r.headline || slugTitle(r);
+  if (t) return t.length > 140 ? t.slice(0, 140) : t;
+  return placeOf(r) + " " + (KIND_LABEL[r.kind] || r.kind);
+}
+
+function renderDetail(r) {
+  const box = el("div", { class: "detail" });
+  const when = new Date(r.ts_epoch_s * 1000);
+  const dl = el("dl");
+  const add = (k, v) => { if (v) dl.append(el("dt", {}, k), el("dd", {}, v)); };
+  add("Place", placeOf(r));
+  add("Time", when.toLocaleString());
+  add("Source", r.source);
+  add("Themes", (r.themes || []).slice(0, 10).join(", "));
+  add("Outlets", (r.outlet_domains || []).slice(0, 8).join(", "));
+  box.append(dl);
+
+  const links = r.links || [];
+  if (links.length) {
+    box.append(el("h3", {}, links.length === 1 ? "Source link" : "Source links"));
+    const list = el("div", { class: "links" });
+    const ordered = links.filter((l) => l.video).concat(links.filter((l) => !l.video));
+    for (const l of ordered.slice(0, 10)) {
+      const a = outLink(l.url, "");
+      if (l.video) a.append(el("span", { class: "tag" }, "▶ Video"));
+      a.append(document.createTextNode(hostOf(l.url)));
+      list.append(a);
+    }
+    box.append(list);
+  }
+
+  box.append(el("h3", {}, "Find more"));
+  const q = searchTerms(r);
+  const actions = el("div", { class: "actions" });
+  actions.append(
+    outLink("https://news.google.com/search?q=" + encodeURIComponent(q), "News"),
+    outLink("https://www.youtube.com/results?search_query=" + encodeURIComponent(q), "Videos"),
+    outLink("https://www.google.com/search?q=" + encodeURIComponent(q + " " + when.toISOString().slice(0, 10)), "Web"),
+    outLink("https://www.google.com/maps/search/?api=1&query=" + r.lat.toFixed(4) + "," + r.lon.toFixed(4), "Map"),
+  );
+  box.append(actions);
+  box.append(el("p", { class: "fine" },
+    "Search results are other sites' content, not verified by this app, and may not be about this exact event."));
+  return box;
+}
+
+function renderList() {
+  const list = $("list"); list.replaceChildren();
+  const title = $("list-title");
+  title.hidden = false;
+  title.textContent = state.total === 0 ? "Recent" : "Recent (" + state.rows.length + " of " + state.total + ")";
+  if (state.rows.length === 0) {
+    list.append(el("li", { class: "empty" }, "Nothing at city precision in this window."));
+  }
+  for (const r of state.rows) {
+    const li = el("li", { class: "ev" });
+    const details = el("details");
+    if (state.open.has(r.id)) details.open = true;
+    details.addEventListener("toggle", () => {
+      if (details.open) state.open.add(r.id); else state.open.delete(r.id);
+    });
+    const summary = el("summary");
+    const meta = el("div", { class: "meta" });
+    const kind = el("span", { class: "kind" }, KIND_LABEL[r.kind] || r.kind);
+    kind.style.color = "var(" + (KIND_COLOR[r.kind] || "--k-other") + ")";
+    meta.append(kind, el("span", {}, placeOf(r)), el("time", {
+      datetime: new Date(r.ts_epoch_s * 1000).toISOString(),
+      title: new Date(r.ts_epoch_s * 1000).toLocaleString(),
+    }, ago(r.ts_epoch_s)));
+    summary.append(meta);
+    const guess = r.headline ? null : slugTitle(r);
+    const headline = el("p", { class: "headline" + (r.headline ? "" : " none") },
+      r.headline || (guess ? guess + " (from link)" : "No headline"));
+    summary.append(headline);
+    const unit = (VOLUME_UNIT[r.family] || ["", ""])[r.volume_count === 1 ? 0 : 1];
+    const sub = el("div", { class: "meta" });
+    sub.append(
+      el("span", {}, r.source),
+      el("span", {}, r.volume_count + (unit ? " " + unit : "")),
+      el("span", {}, r.precision + " · " + Math.round(r.confidence * 100) + "% loc. confidence"),
+    );
+    if (r.location_role === "publisher_origin") sub.append(el("span", {}, "outlet location"));
+    if ((r.links || []).some((l) => l.video)) sub.append(el("span", {}, "▶ video"));
+    summary.append(sub);
+    details.append(summary, renderDetail(r));
+    li.append(details);
+    list.append(li);
+  }
+  $("more").hidden = state.rows.length >= state.total;
+}
+
+async function loadPage(reset) {
+  const fam = FAMILIES.find((f) => f.id === state.family);
+  const win = WINDOWS.find((w) => w.id === state.win);
+  if (reset) state.end = Math.floor(Date.now() / 1000) + 60;
+  const start = state.end - win.secs;
+  const offset = reset ? 0 : state.rows.length;
+  const page = await getJson("/events?start=" + start + "&end=" + state.end +
+    "&kinds=" + fam.kinds + "&offset=" + offset + "&limit=" + PAGE);
+  state.rows = reset ? page.rows : state.rows.concat(page.rows);
+  state.total = page.total;
+}
+
+async function load(reset) {
+  if (state.loading) return;
+  state.loading = true;
+  $("refresh").disabled = true;
+  $("more").disabled = true;
+  try {
+    if (reset && !(await loadHealth())) {
+      state.rows = []; state.total = 0;
+      $("list").replaceChildren(); $("countries").replaceChildren();
+      $("countries-title").hidden = true; $("list-title").hidden = true; $("more").hidden = true;
+      return;
+    }
+    await loadPage(reset);
+    renderCountries();
+    renderList();
+  } catch (e) {
+    banner("err", "Couldn't load signals (" + e.message + ").");
+  } finally {
+    state.loading = false;
+    $("refresh").disabled = false;
+    $("more").disabled = false;
+  }
+}
+
+$("refresh").onclick = () => load(true);
+$("more").onclick = () => load(false);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") load(true);
+});
+setInterval(() => { if (document.visibilityState === "visible") load(true); }, AUTO_REFRESH_MS);
+renderToggles();
+load(true);
+</script>
+</body>
+</html>

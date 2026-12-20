@@ -19,24 +19,34 @@
 //! left here is resolve, iterate, map — the part no fake could honestly
 //! stand in for anyway.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use core_types::{
     GeoTemporalEvent, NormalizeError, RawRecord, SignalSource, SourceError, SourceFilters,
     SourceId, TimeWindow,
 };
-use grammers_client::Client;
+use grammers_client::client::{AutoSleep, ClientConfiguration};
 use grammers_client::media::Media;
 use grammers_client::session::types::PeerRef;
 use grammers_client::tl::enums::MessagesFilter;
+use grammers_client::{Client, InvocationError};
 use grammers_mtsender::SenderPool;
 use media_search::{MediaHit, MediaQuery};
 use tokio::sync::OnceCell;
 
 use crate::file_session::FileSession;
 use crate::media::ChannelVideo;
-use crate::{ChannelOrchestrator, ChannelReader, media};
+use crate::{ChannelOrchestrator, ChannelReader, PeerCache, media};
+
+/// The longest server flood wait the client sleeps through on its own.
+///
+/// grammers' default is 60 s, slept inline on the shared ingest thread. A
+/// longer wait now comes back as an error instead, which the sweep already
+/// logs and skips per channel, and [`crate::PER_CHANNEL_DEADLINE`] bounds
+/// what short waits can add up to.
+const FLOOD_SLEEP_THRESHOLD: Duration = Duration::from_secs(5);
 
 struct Conn {
     client: Client,
@@ -51,10 +61,15 @@ pub struct TelegramSource {
     api_id: i32,
     session_path: String,
     conn: OnceCell<Conn>,
+    /// Usernames resolved this session; see [`PeerCache`].
+    peers: PeerCache<PeerRef>,
     ingest: ChannelOrchestrator,
     /// Open the session file without writing it back. See
     /// [`TelegramSource::read_only`].
     read_only: bool,
+    /// `(unread, total)` channels from the last fetch, when it was partial.
+    /// See [`TelegramSource::last_fetch_shortfall`].
+    last_shortfall: Mutex<Option<(usize, usize)>>,
 }
 
 impl TelegramSource {
@@ -110,8 +125,10 @@ impl TelegramSource {
             api_id,
             session_path,
             conn: OnceCell::new(),
+            peers: PeerCache::new(),
             ingest,
             read_only: false,
+            last_shortfall: Mutex::new(None),
         }))
     }
 
@@ -149,7 +166,16 @@ impl TelegramSource {
                     let session = Arc::new(session);
                     let SenderPool { runner, handle, .. } =
                         SenderPool::new(Arc::clone(&session), self.api_id);
-                    let client = Client::new(handle);
+                    let client = Client::with_configuration(
+                        handle,
+                        ClientConfiguration {
+                            retry_policy: Box::new(AutoSleep {
+                                threshold: FLOOD_SLEEP_THRESHOLD,
+                                io_errors_as_flood_of: Some(Duration::from_secs(1)),
+                            }),
+                            ..ClientConfiguration::default()
+                        },
+                    );
                     let runner_task = tokio::spawn(runner.run());
                     let authorized = client.is_authorized().await.map_err(|e| {
                         SourceError::Other(format!("checking telegram session: {e}"))
@@ -170,6 +196,30 @@ impl TelegramSource {
         Ok(&conn.client)
     }
 
+    fn reader<'a>(&'a self, client: &'a Client) -> GrammersReader<'a> {
+        GrammersReader {
+            client,
+            peers: &self.peers,
+        }
+    }
+
+    /// `(unread, total)` channels when the last fetch read some channels but
+    /// not all; `None` after a full sweep or a failed fetch. A count, never a
+    /// channel name, so a status line can say "partial" without naming one.
+    pub fn last_fetch_shortfall(&self) -> Option<(usize, usize)> {
+        *self
+            .last_shortfall
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn set_shortfall(&self, value: Option<(usize, usize)>) {
+        *self
+            .last_shortfall
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
+    }
+
     /// On-demand video lookup across the allowlist — the user-directed
     /// exception to this crate's aggregate-only rule. The bounds, and why
     /// they hold, are documented on [`crate::search_all`]; this only supplies
@@ -181,7 +231,7 @@ impl TelegramSource {
             return Ok(Vec::new());
         }
         let client = self.ensure_conn().await?;
-        crate::search_all(&GrammersReader { client }, query).await
+        crate::search_all(&self.reader(client), query).await
     }
 }
 
@@ -194,13 +244,23 @@ impl SignalSource for TelegramSource {
     /// completed. `window` is ignored, like Bluesky: each channel's own
     /// high-water mark already bounds the sweep to new messages, so there's
     /// no separate query window to honor.
+    ///
+    /// A sweep that read no channel at all is a failed fetch (the first
+    /// channel error, or the timeout), so the scheduler degrades and backs
+    /// off instead of reporting a healthy empty cycle. Completed windows
+    /// stay in the accumulator and drain on the next good sweep.
     async fn fetch(
         &self,
         _window: TimeWindow,
         _filters: &SourceFilters,
     ) -> Result<Vec<RawRecord>, SourceError> {
+        self.set_shortfall(None);
         let client = self.ensure_conn().await?;
-        self.ingest.sweep_all(&GrammersReader { client }).await;
+        let report = self.ingest.sweep_all(&self.reader(client)).await;
+        if report.all_unread() {
+            return Err(report.into_error());
+        }
+        self.set_shortfall(report.shortfall());
         Ok(self.ingest.drain_completed(chrono::Utc::now()))
     }
 
@@ -220,15 +280,31 @@ impl SignalSource for TelegramSource {
 /// The grammers half of the seam.
 struct GrammersReader<'a> {
     client: &'a Client,
+    peers: &'a PeerCache<PeerRef>,
+}
+
+/// Whether a read failed because the cached address itself is no good (the
+/// channel went private, was deleted, or its id no longer resolves), as
+/// opposed to a timeout, a flood wait, or a dropped connection.
+fn stale_peer(e: &InvocationError) -> bool {
+    e.is("CHANNEL_*") || e.is("PEER_ID_INVALID")
 }
 
 impl GrammersReader<'_> {
-    /// Resolve a public username to something addressable.
+    /// Resolve a public username to something addressable, once per session
+    /// (see [`PeerCache`]).
     ///
     /// `Ok(None)` means the channel is not there — renamed, deleted, or never
     /// public. That is absence, not failure, and the caller treats it as
     /// such; only a real error gets counted against a channel.
     async fn peer(&self, channel: &str) -> Result<Option<PeerRef>, SourceError> {
+        self.peers
+            .get_or_resolve(channel, || self.resolve(channel))
+            .await
+    }
+
+    /// The uncached lookup: one `contacts.ResolveUsername` round trip.
+    async fn resolve(&self, channel: &str) -> Result<Option<PeerRef>, SourceError> {
         let peer = self
             .client
             .resolve_username(channel)
@@ -274,7 +350,12 @@ impl ChannelReader for GrammersReader<'_> {
                 // here accumulates message text.
                 Ok(Some(msg)) => on_message(msg.id(), msg.text(), msg.date()),
                 Ok(None) => return Ok(()),
-                Err(e) => return Err(SourceError::Other(format!("reading @{channel}: {e}"))),
+                Err(e) => {
+                    if stale_peer(&e) {
+                        self.peers.forget(channel);
+                    }
+                    return Err(SourceError::Other(format!("reading @{channel}: {e}")));
+                }
             }
         }
     }
@@ -305,7 +386,12 @@ impl ChannelReader for GrammersReader<'_> {
             let msg = match iter.next().await {
                 Ok(Some(m)) => m,
                 Ok(None) => break,
-                Err(e) => return Err(SourceError::Other(format!("searching @{channel}: {e}"))),
+                Err(e) => {
+                    if stale_peer(&e) {
+                        self.peers.forget(channel);
+                    }
+                    return Err(SourceError::Other(format!("searching @{channel}: {e}")));
+                }
             };
             // Only the message id, its own caption, and its date are read —
             // never `sender()`.

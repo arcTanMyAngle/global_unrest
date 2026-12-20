@@ -110,7 +110,10 @@ pub enum LocationRole {
 ```
 
 GDELT DOC resolves `sourcecountry` — the publisher — so DOC rows are
-`PublisherOrigin`. Until the GDELT geography work lands, **`PublisherOrigin`
+`PublisherOrigin`. A DOC article whose `sourcecountry` is not recognised keeps
+the role but has no location at all (`LocationPrecision::Unlocated`): it is
+attention without a place, so it never renders as a point or shades a region
+(docs/DATA_MODEL.md precision contract). Until the GDELT geography work lands, **`PublisherOrigin`
 records are excluded from the spatial attention layer** and Daily Events calls
 them publisher-origin coverage. A map that shades the publisher's country and
 calls it attention for that place is wrong, and labelling it honestly is
@@ -124,14 +127,20 @@ mentions are city-or-finer, and country-type mentions ship centroid
 coordinates that must never render as points), and themes stay
 **document-level**, because GKG exposes no theme-to-location edge and inferring
 one from character offsets is ambiguous. See
-[GDELT_GEO_GKG.md](GDELT_GEO_GKG.md). The implementation is M9.1, behind the
+[ADR-0002](adr/0002-gdelt-gkg-over-geo.md). The implementation is M9.1, behind the
 opt-in `gkg-live` feature: GKG rows enter as `MediaAttention` with
 `MentionedPlace` and render spatially, while the DOC `PublisherOrigin`
 exclusion stays in force — DOC still resolves only the publisher.
 
-NOAA alerts are `ReportingJurisdiction`. ACLED, UCDP GED, GDELT Events, and
-IODA are `EventSite`. Chatter rollups are `MentionedPlace` — a place named in
+NOAA alerts and city crime totals are `ReportingJurisdiction`. ACLED, UCDP GED, GDELT Events,
+Wikipedia current events (country precision), and IODA are `EventSite`. Chatter rollups are `MentionedPlace` — a place named in
 posts, not a location taken from any person.
+
+`EventKind::enters_scoring()` keeps `Crime` out of the unrest term, the
+generic spike score, and the events heat measure. Police-recorded totals are
+a different kind of evidence from protest or conflict records, and their
+level mostly reflects city size and reporting practice, so they are shown on
+their own layer rather than scored.
 
 ## Storage
 

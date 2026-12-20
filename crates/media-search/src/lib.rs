@@ -20,7 +20,12 @@
 //! *ingest* path — `crates/chatter`'s `(place, topic, window) -> count`
 //! boundary has not moved, and the `source-bluesky`/`source-telegram` ingest
 //! adapters still cannot expose a URL. What changed is that a person may pull
-//! a named place's public posts into a transient result list. Read that
+//! a named place's public video into a transient result list.
+//!
+//! The legs are GDELT (here) and, when a session is configured, Telegram
+//! (in `source-telegram`, returning this crate's [`MediaHit`]). There used to
+//! be a keyless Bluesky `searchPosts` leg; it was removed after Bluesky closed
+//! keyless post search (docs/ENGINEERING_NOTES.md). Read that
 //! document's "On-demand media lookup" section before widening this further;
 //! in particular, nothing here may be persisted or aggregated across queries.
 //!
@@ -34,7 +39,6 @@
 
 use chrono::{DateTime, Utc};
 
-pub mod bluesky;
 pub mod gdelt;
 #[cfg(feature = "live")]
 mod live;
@@ -43,14 +47,12 @@ mod live;
 pub use live::MediaSearch;
 
 /// Which public API a hit came from. Displayed next to every result, because
-/// the three have very different reliability: a GDELT hit is a news outlet's
-/// own link, a Bluesky/Telegram hit is an unverified public post.
+/// the two have very different reliability: a GDELT hit is a news outlet's
+/// own link, a Telegram hit is an unverified public post.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Provider {
     /// GDELT DOC 2.0, restricted to video-hosting domains.
     Gdelt,
-    /// Bluesky's public `app.bsky.feed.searchPosts` (keyless).
-    Bluesky,
     /// A public Telegram channel from `source-telegram`'s allowlist.
     Telegram,
 }
@@ -59,7 +61,6 @@ impl Provider {
     pub fn label(self) -> &'static str {
         match self {
             Provider::Gdelt => "news",
-            Provider::Bluesky => "bluesky",
             Provider::Telegram => "telegram",
         }
     }
@@ -71,7 +72,7 @@ impl Provider {
     /// into one undifferentiated list would be the same mistake as merging
     /// media attention with event data.
     pub fn is_social(self) -> bool {
-        matches!(self, Provider::Bluesky | Provider::Telegram)
+        matches!(self, Provider::Telegram)
     }
 }
 
@@ -151,19 +152,21 @@ pub fn search_terms(raw: &str) -> String {
 
 /// Merge per-provider results into one newest-first list, dropping duplicates.
 ///
-/// The same clip routinely reaches us twice — a news article and a Bluesky
-/// post both linking one YouTube video — so identity is the URL, not the
-/// provider. The first occurrence wins, and the sort decides which copy that
-/// is.
+/// Identity is the URL, not the provider, so the same video linked by several
+/// news articles appears once. The first occurrence wins, and the sort decides
+/// which copy that is. A cross-provider collision is now only theoretical: the
+/// Telegram leg returns uploaded-video posts under their own `t.me` URLs and
+/// leaves link posts to GDELT.
 ///
-/// The tiebreak is `Provider`'s own declaration order (`Gdelt` < `Bluesky` <
-/// `Telegram`), *not* the caller's insertion order. It used to be insertion
+/// The tiebreak is `Provider`'s own declaration order (`Gdelt` < `Telegram`),
+/// *not* the caller's insertion order. It used to be insertion
 /// order, on the reasoning that a stable sort would preserve whatever sequence
 /// the legs were run in. That reasoning died with sequential search: the
 /// desktop now runs the legs concurrently, so insertion order is whichever
 /// provider's socket answered first, and attribution would flip between two
 /// identical searches. Ranking here makes the merged list a function of the
-/// hits alone.
+/// hits alone; with no realistic cross-provider collision left, it simply
+/// keeps the result deterministic.
 pub fn merge(mut hits: Vec<MediaHit>) -> Vec<MediaHit> {
     hits.sort_by_key(|hit| (std::cmp::Reverse(hit.ts_utc), hit.provider));
     let mut seen = std::collections::HashSet::new();
@@ -232,7 +235,7 @@ mod tests {
     #[test]
     fn merge_is_newest_first_and_deduplicates_across_providers() {
         let merged = merge(vec![
-            hit("https://youtu.be/a", Provider::Bluesky, 100),
+            hit("https://youtu.be/a", Provider::Telegram, 100),
             hit("https://youtu.be/b", Provider::Gdelt, 300),
             // Same clip, reached through a news article as well.
             hit("https://youtu.be/A", Provider::Gdelt, 100),
@@ -259,7 +262,7 @@ mod tests {
         // twice must not see the clip credited to the outlet once and to an
         // anonymous post the next time.
         let news = hit("https://youtu.be/dup", Provider::Gdelt, 100);
-        let post = hit("https://youtu.be/DUP", Provider::Bluesky, 100);
+        let post = hit("https://youtu.be/DUP", Provider::Telegram, 100);
         for order in [
             vec![news.clone(), post.clone()],
             vec![post.clone(), news.clone()],

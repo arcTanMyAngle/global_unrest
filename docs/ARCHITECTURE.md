@@ -11,8 +11,9 @@ fixtures support tests and the worker's fixture-based smoke path.
 flowchart LR
     subgraph Sources["Live ingest sources"]
         GDELT["GDELT: attention + events"]
-        ACLED["ACLED: authorized event data"]
         UCDP["UCDP GED: token-gated conflict events"]
+        CRIME["City crime: keyless daily counts"]
+        WIKI["Wikipedia current events: keyless daily items"]
         NOAA["NOAA/NWS: official alerts"]
         IODA["IODA: outage events"]
         BSKY["Bluesky: aggregate chatter"]
@@ -41,7 +42,6 @@ flowchart LR
 
     QUERY --> MEDIA --> PLAYER
     GDELT -. "on-demand video lookup" .-> MEDIA
-    BSKY -. "on-demand public-post lookup" .-> MEDIA
     TG -. "configured allowlist only" .-> MEDIA
     GIBS["NASA GIBS (keyless, off by default)"]
     UI -. "visible tile list (replacement)" .-> TILE
@@ -54,7 +54,7 @@ can start immediately; ACLED requires authorized OAuth credentials, UCDP GED
 requires its free personal access token, Telegram
 requires a pre-created local MTProto session, and Daily Events needs
 GEMINI_API_KEY only when the user requests a digest. The keyless Media page
-queries GDELT and Bluesky only after an explicit search; its Telegram leg is
+queries GDELT only after an explicit search; its Telegram leg is
 available only with that same configured local session. The desktop never
 switches to fixtures when a source is unavailable.
 
@@ -65,11 +65,16 @@ switches to fixtures when a source is unavailable.
 - **Storage actor:** one OS thread owns the DuckDB connection, applies
   migrations, inserts normalized records, rebuilds buckets, serves queries,
   exports Parquet, and persists the Daily Events cache. DuckDB connections are
-  not shared between threads.
+  not shared between threads. Commands run in order, but a read-only command
+  whose `Reply` the caller has already dropped (the UI replacing a pending
+  query) is skipped unrun, and once the handle is dropping the actor skips
+  every queued read and finishes only the queued writes before exiting.
 - **Ingest worker:** a long-lived current-thread Tokio runtime. It receives
   online/fetch-now/enable-source control messages and polls or drains sources
-  at their own cadence. It sends normalized batches and source status back to
-  the UI; only the UI hands batches to storage. Ownership does not move for
+  at their own cadence. Each source is a lane with at most one cycle in
+  flight, and every cycle runs as its own future on that one runtime, so a
+  slow or stalled source holds only itself. It sends normalized batches and
+  source status back to the UI; only the UI hands batches to storage. Ownership does not move for
   the Settings screen's per-source switch: the worker still owns every source,
   limiter, and backoff, and the switch travels as one more message on the
   control channel that already carries the online pause. The Settings screen
@@ -91,9 +96,38 @@ switches to fixtures when a source is unavailable.
 
 The ingest worker keeps cached data visible if a request fails. GDELT runs on
 its feed cadence; NOAA every 10 minutes; IODA and Telegram every 15 minutes;
-ACLED every 12 hours; UCDP every 24 hours; Bluesky continuously accumulates
-and drains completed
-five-minute windows. Media lookup has no background cadence.
+Wikipedia current events hourly; city crime every 12 hours; UCDP every 24
+hours; Bluesky continuously accumulates and drains completed five-minute
+windows. ACLED is worker-only: the desktop does not build or poll it. Media lookup has no background cadence.
+Every poll time comes from one pure decision in `ingest.rs` — `next_due`
+(success → cadence, failure → backoff or `Retry-After`, never under 5 s),
+`first_due` (Bluesky waits one window), and `backoff_for` (Telegram, whose
+sweep fails only when no channel answers, never retries sooner than its
+cadence) — covered by
+fake-clock tests rather than long live runs. A server `Retry-After` also
+leaves a per-source floor (`server_floor`) that Fetch now, resume, and the
+Settings switch respect (`fetch_promptly`): pausing resets the backoff, Fetch
+now and switching on only bring the next run forward, and none of them
+cancels a standing `Retry-After`; a held source shows as degraded until its
+floor passes. The worker loop (`run_lanes`) selects, in this order, on
+control messages, finished cycles, and due lanes, so a pause, source switch,
+or shutdown never waits on a fetch, and one source's slow fetch never delays
+another's cycle. A source's backoff, schedule, `Retry-After` floor, and status
+change only when its own cycle finishes. A lane starts only with nothing in
+flight, so Fetch now, resume, or switching a source back on during a fetch
+waits for that fetch instead of adding a second. Pausing or switching a
+source off starts nothing new and lets an in-flight cycle finish: its batch
+is still delivered (cancelling a Telegram sweep mid-channel would count the
+same messages twice), but it is not rescheduled and the status line stays
+paused or off. Shutdown drops in-flight cycles, closing their requests, and
+returns without waiting. Telegram keeps its own fetch bounded: each channel's read is cut off after 20 s (what it delivered stays
+counted and advances the mark), the first timeout ends that sweep and the
+next one starts just past the stalled channel, the client sleeps through
+server flood waits of at most 5 s, and usernames resolve once per session
+rather than once per sweep. The connect and authorization check before the
+sweep are not yet bounded. GDELT Events/GKG dumps are read
+from `storage.googleapis.com/data.gdeltproject.org`, not the host named in
+`lastupdate.txt`.
 
 ## Data flow and evidence boundaries
 
@@ -130,8 +164,9 @@ SignalSource. It does not create GeoTemporalEvents, feed the map, or write
 DuckDB, Parquet, API, or cache data. An explicit user query may return a
 public video link, short display label, time, and outlet/channel attribution
 for one place and bounded time window. News results and unverified public
-social posts are displayed separately. The three provider legs run
-concurrently rather than in sequence, each under its own deadline, and results
+social posts are displayed separately. The provider legs (GDELT, and
+Telegram when a session is configured) run concurrently rather than in
+sequence, each under its own deadline, and results
 render as they arrive; a second search supersedes the one in flight instead of
 queueing behind it, so the page still handles one lookup at a time. On Windows, supported links can use a
 provider's published embed inside the app; unsupported links and non-Windows
@@ -182,12 +217,14 @@ contract and the ACLED public-serving guard.
 | crates/source-gdelt | GDELT DOC attention and Events dump client, normalization, cadence, rate limiting, and backoff. |
 | crates/source-acled | Authorized ACLED OAuth adapter; never stores ACLED notes. |
 | crates/source-ucdp | Token-gated UCDP GED adapter; openly licensed for research reuse with attribution. |
+| crates/source-wikipedia | Keyless Portal:Current events adapter: parses each day's wikitext into items, resolves each to one country with a deterministic scored resolver (topics, locative phrases, nationality words, bundled cities as country evidence; a tie or a place with no bundled geometry is left unplaced), emits country-precision recorded events labelled with their story. |
+| crates/source-crime | Keyless Socrata adapter for city police-recorded crime: server-side daily counts per city, grouped, no incident rows. |
 | crates/source-noaa | NOAA/NWS active alerts adapter; usable polygon alerts only. |
 | crates/source-ioda | Keyless IODA outage adapter with country-precision severity. |
 | crates/chatter | Pure aggregate-before-storage place/topic matching and completed-window accumulation. |
 | crates/source-bluesky | Bluesky Jetstream stream that drains aggregate chatter windows. |
 | crates/source-telegram | Curated public-channel MTProto adapter for chatter rollups and the narrowly scoped, on-demand media leg. |
-| crates/media-search | Place-scoped, on-demand GDELT/Bluesky video lookup. It is not a SignalSource and has no storage. |
+| crates/media-search | Place-scoped, on-demand GDELT video lookup (the Telegram leg lives in source-telegram). It is not a SignalSource and has no storage. |
 | crates/analytics | Pure bucket aggregation, scores, baselines, spikes, and divergence helpers. |
 | crates/storage | DuckDB actor, migrations, queries, Parquet snapshot publishing, and local settings. |
 | crates/daily-digest | Daily fact types, bounded prompt construction, response parsing, and optional Google Gemini transport. |

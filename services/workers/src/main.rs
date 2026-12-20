@@ -47,6 +47,11 @@ const TELEGRAM_POLL_SECS: u64 = 15 * 60;
 /// the overlap idempotent, same as ACLED).
 const UCDP_POLL_SECS: u64 = 24 * 60 * 60;
 const UCDP_LOOKBACK_DAYS: i64 = 31;
+/// City crime portals revise recent days, so the source records only settled
+/// days; twice a day picks each one up promptly (dedup-by-id absorbs the
+/// 30-day overlap).
+const CRIME_POLL_SECS: u64 = 12 * 60 * 60;
+const CRIME_LOOKBACK_DAYS: i64 = 30;
 
 /// Feature-gated ACLED handle; the stub keeps the loop cfg-free (with the
 /// feature off `make()` is always `None` and `source-acled` isn't compiled).
@@ -241,6 +246,41 @@ mod telegram {
 
 /// Feature-gated UCDP handle — same credential-gated stub pattern as
 /// [`acled`] (a missing token means missing setup, not a hard error).
+#[cfg(feature = "crime-live")]
+mod crime {
+    pub use source_crime::CityCrimeSource;
+    pub fn make() -> Result<Option<CityCrimeSource>, core_types::SourceError> {
+        CityCrimeSource::from_env().map(Some)
+    }
+}
+#[cfg(not(feature = "crime-live"))]
+mod crime {
+    use core_types::{
+        GeoTemporalEvent, NormalizeError, RawRecord, SignalSource, SourceError, SourceFilters,
+        SourceId, TimeWindow,
+    };
+
+    pub struct CityCrimeSource;
+    pub fn make() -> Result<Option<CityCrimeSource>, SourceError> {
+        Ok(None)
+    }
+    impl SignalSource for CityCrimeSource {
+        fn id(&self) -> SourceId {
+            SourceId::CityCrime
+        }
+        async fn fetch(
+            &self,
+            _: TimeWindow,
+            _: &SourceFilters,
+        ) -> Result<Vec<RawRecord>, SourceError> {
+            unreachable!("built without the crime-live feature")
+        }
+        fn normalize(&self, _: &RawRecord) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
+            unreachable!("built without the crime-live feature")
+        }
+    }
+}
+
 #[cfg(feature = "ucdp-live")]
 mod ucdp {
     pub use source_ucdp::UcdpSource;
@@ -492,6 +532,25 @@ async fn run(
         tracing::info!("ucdp source enabled (poll every {}s)", UCDP_POLL_SECS);
     }
 
+    // City crime (feature-gated, keyless): settled daily city-wide counts.
+    let crime_src = if online {
+        match crime::make() {
+            Ok(src) => src,
+            Err(e) => {
+                tracing::warn!(error = %e, "city crime source init failed; continuing without it");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if crime_src.is_some() {
+        tracing::info!(
+            "city crime source enabled (poll every {}s)",
+            CRIME_POLL_SECS
+        );
+    }
+
     let Some(gdelt) = gdelt else {
         // Fixtures-only mode never runs live loops, ACLED/NOAA/IODA included.
         return Ok(());
@@ -530,7 +589,13 @@ async fn run(
     // an empty accumulator.
     let mut bluesky_next = Instant::now() + std::time::Duration::from_secs(BLUESKY_POLL_SECS);
     let telegram_limiter = sched::request_limiter();
-    let mut telegram_backoff = sched::Backoff::default();
+    // Never sooner than the cadence, then up to an hour: a sweep fails only
+    // when no channel answered (a flood wait or a stalled connection), and a
+    // quick retry would only press MTProto harder.
+    let mut telegram_backoff = sched::Backoff::new(
+        std::time::Duration::from_secs(TELEGRAM_POLL_SECS),
+        std::time::Duration::from_secs(3600),
+    );
     let mut telegram_next = Instant::now();
     let ucdp_limiter = sched::request_limiter();
     let mut ucdp_backoff = sched::Backoff::new(
@@ -538,6 +603,12 @@ async fn run(
         std::time::Duration::from_secs(3600),
     );
     let mut ucdp_next = Instant::now();
+    let crime_limiter = sched::request_limiter();
+    let mut crime_backoff = sched::Backoff::new(
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(3600),
+    );
+    let mut crime_next = Instant::now();
 
     loop {
         tokio::select! {
@@ -603,6 +674,14 @@ async fn run(
                 let delay = live_cycle(ucdp_src, "ucdp", window, UCDP_POLL_SECS,
                     &ucdp_limiter, &mut ucdp_backoff, &store, &publish_root, keep_last).await;
                 ucdp_next = Instant::now() + delay;
+            }
+            _ = sleep_until(crime_next), if crime_src.is_some() => {
+                let crime_src = crime_src.as_ref().unwrap();
+                let now = Utc::now();
+                let window = TimeWindow::new(now - ChronoDuration::days(CRIME_LOOKBACK_DAYS), now);
+                let delay = live_cycle(crime_src, "crime", window, CRIME_POLL_SECS,
+                    &crime_limiter, &mut crime_backoff, &store, &publish_root, keep_last).await;
+                crime_next = Instant::now() + delay;
             }
         }
     }
@@ -841,7 +920,7 @@ fn cover(
 /// windows not already recorded as covered, oldest first, from
 /// `LES_GKG_BACKFILL_START` (RFC3339) to now. Off by default — GKG is ~470
 /// MB/day English and backfill is an explicit, restartable operator action
-/// (docs/GDELT_GEO_GKG.md). The coverage ledger makes it restartable: each
+/// (docs/adr/0002-gdelt-gkg-over-geo.md). The coverage ledger makes it restartable: each
 /// window is recorded as it lands, so a killed run resumes at the first gap.
 #[cfg(feature = "gkg-live")]
 async fn backfill_gkg(

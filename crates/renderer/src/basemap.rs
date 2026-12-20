@@ -1,6 +1,8 @@
 //! Country basemap: Natural Earth GeoJSON → earcut-triangulated fill mesh
 //! (cached) + thin border polylines.
 
+use std::sync::Arc;
+
 use egui::{Painter, Pos2, Shape, Stroke};
 use geo_utils::Affine;
 use geojson::{GeoJson, GeometryValue, PolygonType};
@@ -82,7 +84,7 @@ impl BasemapLayer {
             offsets.iter().map(|&o| fills.to_mesh(aff, o)).collect()
         });
         for mesh in meshes {
-            painter.add(Shape::mesh(mesh.clone()));
+            painter.add(Shape::mesh(Arc::clone(mesh)));
         }
     }
 

@@ -39,24 +39,24 @@ const OFF: Color32 = Color32::from_rgb(130, 136, 148);
 /// Live sources the desktop schedules, in the order they appear on screen.
 /// Fixtures are excluded on purpose: the desktop never runs them, so a row
 /// for them would offer a switch that controls nothing.
-const SCHEDULED: [SourceId; 7] = [
+const SCHEDULED: [SourceId; 8] = [
     SourceId::Gdelt,
-    SourceId::Acled,
     SourceId::Noaa,
     SourceId::Ioda,
     SourceId::Bluesky,
     SourceId::Telegram,
     SourceId::Ucdp,
+    SourceId::CityCrime,
+    SourceId::Wikipedia,
 ];
 
 /// The on-demand third-party legs. Not sources: they have no cadence, no
 /// status line, and nothing to switch — they run only when a person asks
 /// (CLAUDE.md: "Media search is never scheduled"). They are listed so a
 /// person can see whether the credentials for them are in place.
-const ON_DEMAND: [AttributionSubject; 4] = [
+const ON_DEMAND: [AttributionSubject; 3] = [
     AttributionSubject::GoogleGemini,
     AttributionSubject::MediaGdelt,
-    AttributionSubject::MediaBluesky,
     AttributionSubject::MediaTelegram,
 ];
 
@@ -71,12 +71,13 @@ fn compiled_in(flag: Option<&str>) -> bool {
     match flag {
         // No feature gates this leg: it is always built.
         None => true,
-        Some("acled-live") => cfg!(feature = "acled-live"),
         Some("noaa-live") => cfg!(feature = "noaa-live"),
         Some("ioda-live") => cfg!(feature = "ioda-live"),
         Some("bluesky-live") => cfg!(feature = "bluesky-live"),
         Some("telegram-live") => cfg!(feature = "telegram-live"),
         Some("ucdp-live") => cfg!(feature = "ucdp-live"),
+        Some("crime-live") => cfg!(feature = "crime-live"),
+        Some("wikipedia-live") => cfg!(feature = "wikipedia-live"),
         Some("gemini-live") => cfg!(feature = "gemini-live"),
         Some("media-live") => cfg!(feature = "media-live"),
         Some(_) => false,
@@ -154,7 +155,7 @@ fn readiness(
     if !attr.is_configured() {
         let names = attr.env_vars.join(", ");
         return (
-            format!("not configured — set {names} in the environment"),
+            format!("needs a key — add it under Set up keys above ({names})"),
             WARN,
         );
     }
@@ -198,8 +199,9 @@ pub fn show(app: &App, ui: &mut Ui) -> Option<(SourceId, bool)> {
     ui.add_space(2.0);
     ui.label(
         RichText::new(
-            "Credentials live in the environment and are never stored or shown \
-             here — only the variable name and whether it is set.",
+            "Keys come from Set up keys above, the environment, or a .env file. \
+             Their values are never shown here — only the variable name and \
+             whether it is set.",
         )
         .color(TEXT_DIM)
         .small(),
@@ -255,7 +257,7 @@ pub fn show(app: &App, ui: &mut Ui) -> Option<(SourceId, bool)> {
                 RichText::new(
                     "Switching a source off stops it fetching and persists across \
                      restarts. It does not delete anything already stored — use \
-                     the retention control in the top bar for that.",
+                     the \"retention\" button on the Map page for that.",
                 )
                 .color(TEXT_DIM)
                 .small(),
@@ -385,11 +387,17 @@ mod tests {
             let Some(flag) = attr.feature_flag else {
                 continue;
             };
+            // ACLED's flag belongs to the worker build; the desktop no
+            // longer schedules it, so Settings never asks about it.
+            if flag == "acled-live" {
+                continue;
+            }
             assert!(
                 matches!(
                     flag,
-                    "acled-live"
-                        | "ucdp-live"
+                    "ucdp-live"
+                        | "crime-live"
+                        | "wikipedia-live"
                         | "noaa-live"
                         | "ioda-live"
                         | "bluesky-live"
@@ -444,15 +452,15 @@ mod tests {
     /// has to name the variable to set rather than just saying "no".
     #[test]
     fn unconfigured_says_what_to_set() {
-        let attr = attribution_for(AttributionSubject::Source(SourceId::Acled));
+        let attr = attribution_for(AttributionSubject::Source(SourceId::Ucdp));
         assert!(attr.credentials_required);
         assert!(!attr.env_vars.is_empty());
         let (line, colour) = readiness(&attr, true, true, true);
         if attr.is_configured() {
-            // A developer machine with real ACLED credentials present.
+            // A developer machine with a real UCDP token present.
             assert_eq!(line, "fetching on cadence");
         } else {
-            assert!(line.starts_with("not configured"), "{line}");
+            assert!(line.starts_with("needs a key"), "{line}");
             for name in attr.env_vars {
                 assert!(line.contains(name), "{line} omits {name}");
             }
@@ -464,7 +472,7 @@ mod tests {
     /// this build cannot call would be wasted effort.
     #[test]
     fn missing_feature_is_reported_before_missing_credentials() {
-        let attr = attribution_for(AttributionSubject::Source(SourceId::Acled));
+        let attr = attribution_for(AttributionSubject::Source(SourceId::Ucdp));
         let (line, _) = readiness(&attr, false, true, true);
         assert!(line.starts_with("not compiled in"), "{line}");
     }

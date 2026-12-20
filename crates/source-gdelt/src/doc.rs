@@ -9,6 +9,11 @@
 //! about the feed's granularity and matches the precision rendering contract:
 //! country-level attention shades regions, never fake point hotspots.
 //!
+//! An article whose `sourcecountry` is absent, empty, or not in the table is
+//! still a real article: it is kept at [`LocationPrecision::Unlocated`], with
+//! no coordinates, no country, and no region, rather than discarded (M9.1 A3;
+//! 9.6% of a real sample was being dropped).
+//!
 //! Themes: `artlist` has none, but a DOC query is usually *for* a theme
 //! (`theme:PROTEST`). The fetcher stamps the query's themes onto each article
 //! under the private `les_query_themes` key so normalization can record that
@@ -21,7 +26,7 @@
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use core_types::{
     EventKind, GeoTemporalEvent, H3_RESOLUTION, LocationPrecision, LocationRole, NormalizeError,
-    SignalFamily, SourceError, SourceId, TimeWindow, event_id,
+    SignalFamily, SourceError, SourceId, TimeWindow, UNLOCATED_H3_CELL, event_id,
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -130,26 +135,88 @@ pub fn stamp_themes(article: &mut Value, themes: &[String]) {
     }
 }
 
-/// Normalize one DOC `artlist` article → a `NewsAttention` observation.
-///
-/// Fails per record (never panics, never drops): a missing url/seendate or an
-/// unrecognized `sourcecountry` returns an error the caller logs to
-/// `ingest_log`.
-pub fn normalize(v: &Value) -> Result<GeoTemporalEvent, NormalizeError> {
-    let url = req_str(v, "url")?.to_owned();
-    let ts_utc = parse_seendate(req_str(v, "seendate")?)?;
-    let country_name = req_str(v, "sourcecountry")?;
-    let country = country::resolve(country_name).ok_or_else(|| NormalizeError::InvalidValue {
-        field: "sourcecountry",
-        detail: format!("unrecognized country `{country_name}`"),
-    })?;
+/// Where a DOC article is placed: its publisher's country, or nowhere.
+struct Placement {
+    lat: f64,
+    lon: f64,
+    precision: LocationPrecision,
+    confidence: f32,
+    country_iso: String,
+    h3_cell: u64,
+}
+
+impl Placement {
+    /// No place: neither a point nor a region (see
+    /// [`LocationPrecision::Unlocated`]).
+    fn unlocated() -> Self {
+        Self {
+            lat: 0.0,
+            lon: 0.0,
+            precision: LocationPrecision::Unlocated,
+            confidence: 0.0,
+            country_iso: String::new(),
+            h3_cell: UNLOCATED_H3_CELL,
+        }
+    }
+}
+
+/// Resolve `sourcecountry`. An absent, empty, or unrecognized name is not a
+/// malformed article — GDELT simply named a place the table does not know —
+/// so it yields [`Placement::unlocated`], never a guess. Only a value of the
+/// wrong JSON type, or a known country whose centroid cannot be indexed,
+/// is an error.
+fn place(v: &Value) -> Result<Placement, NormalizeError> {
+    let name = match v.get("sourcecountry") {
+        None | Some(Value::Null) => return Ok(Placement::unlocated()),
+        Some(Value::String(s)) => s.trim(),
+        Some(other) => {
+            return Err(NormalizeError::InvalidValue {
+                field: "sourcecountry",
+                detail: format!("was {}, expected string", kind_of(other)),
+            });
+        }
+    };
+    // Not an ingest_log failure any more; the fetcher reports the names
+    // once per batch instead (see [`unrecognized_source_country`]).
+    let Some(country) = country::resolve(name) else {
+        return Ok(Placement::unlocated());
+    };
     let h3_cell =
         geo_utils::cell_for_latlon(country.lat, country.lon, H3_RESOLUTION).map_err(|e| {
             NormalizeError::InvalidValue {
                 field: "sourcecountry",
-                detail: format!("h3 assignment for `{country_name}` failed: {e}"),
+                detail: format!("h3 assignment for `{name}` failed: {e}"),
             }
         })?;
+    Ok(Placement {
+        lat: country.lat,
+        lon: country.lon,
+        precision: LocationPrecision::Country,
+        confidence: COUNTRY_CONFIDENCE,
+        country_iso: country.iso_a3.to_owned(),
+        h3_cell,
+    })
+}
+
+/// The article's `sourcecountry` when it is a non-empty name the country
+/// table does not know — the case [`normalize`] keeps unlocated. Lets the
+/// fetcher name such countries once per batch, so a name worth adding to the
+/// table stays visible now that it is no longer an `ingest_log` failure.
+pub fn unrecognized_source_country(v: &Value) -> Option<&str> {
+    let name = v.get("sourcecountry")?.as_str()?.trim();
+    (!name.is_empty() && country::resolve(name).is_none()).then_some(name)
+}
+
+/// Normalize one DOC `artlist` article → a `NewsAttention` observation.
+///
+/// Fails per record (never panics, never drops a batch): a missing
+/// url/seendate or a malformed field returns an error the caller logs to
+/// `ingest_log`. An unrecognized `sourcecountry` is not a failure; the
+/// article is kept unlocated (see [`place`]).
+pub fn normalize(v: &Value) -> Result<GeoTemporalEvent, NormalizeError> {
+    let url = req_str(v, "url")?.to_owned();
+    let ts_utc = parse_seendate(req_str(v, "seendate")?)?;
+    let placement = place(v)?;
 
     let themes = v
         .get(QUERY_THEMES_KEY)
@@ -179,17 +246,19 @@ pub fn normalize(v: &Value) -> Result<GeoTemporalEvent, NormalizeError> {
         themes,
         ts_utc,
         ingested_at: Utc::now(),
-        lat: country.lat,
-        lon: country.lon,
+        lat: placement.lat,
+        lon: placement.lon,
         // DOC resolves `sourcecountry` — where the outlet is, not where the
         // story is. See docs/SIGNAL_MODEL.md; these are excluded from the
-        // spatial attention layer until the GDELT geography work lands.
+        // spatial attention layer until the GDELT geography work lands. An
+        // unlocated article keeps the role: it is still DOC coverage, it just
+        // has no publisher place to (not) draw.
         location_role: LocationRole::PublisherOrigin,
-        location_precision: LocationPrecision::Country,
-        location_confidence: COUNTRY_CONFIDENCE,
-        country_iso: country.iso_a3.to_owned(),
+        location_precision: placement.precision,
+        location_confidence: placement.confidence,
+        country_iso: placement.country_iso,
         admin1: None,
-        h3_cell,
+        h3_cell: placement.h3_cell,
         // One article per record; domain is one distinct outlet.
         volume_count: 1,
         distinct_source_count: 1,
@@ -393,6 +462,56 @@ mod tests {
     }
 
     #[test]
+    fn unknown_source_country_keeps_the_article_unlocated() {
+        // M9.1 A3: GDELT names a place the table does not know (or none at
+        // all). The article is real attention; only its place is unknown.
+        for country in [json!("Atlantis"), json!(""), json!("   "), Value::Null] {
+            let mut a = sample_article();
+            a["sourcecountry"] = country.clone();
+            stamp_themes(&mut a, &["PROTEST".into()]);
+            let e = normalize(&a).unwrap_or_else(|err| panic!("{country}: {err}"));
+
+            assert_eq!(e.location_precision, LocationPrecision::Unlocated);
+            assert!(!e.location_precision.renders_as_point());
+            assert!(!e.location_precision.is_located());
+            assert_eq!(e.h3_cell, UNLOCATED_H3_CELL);
+            assert_eq!((e.lat, e.lon), (0.0, 0.0));
+            assert_eq!(e.country_iso, "");
+            assert_eq!(e.admin1, None);
+            assert_eq!(e.location_confidence, 0.0);
+            // Everything that is not about place survives unchanged.
+            assert_eq!(e.family, SignalFamily::MediaAttention);
+            assert_eq!(e.kind, EventKind::NewsAttention);
+            assert_eq!(e.location_role, LocationRole::PublisherOrigin);
+            assert_eq!(e.urls, vec!["https://globalwire.example/a/1001"]);
+            assert_eq!(e.outlet_domains, vec!["globalwire.example"]);
+            assert_eq!(e.themes, vec!["protest"]);
+            assert_eq!(e.volume_count, 1);
+            assert!(e.headline.is_some());
+        }
+
+        // Absent entirely, too.
+        let mut a = sample_article();
+        a.as_object_mut().unwrap().remove("sourcecountry");
+        assert_eq!(
+            normalize(&a).unwrap().location_precision,
+            LocationPrecision::Unlocated
+        );
+    }
+
+    #[test]
+    fn names_only_non_empty_unrecognized_countries() {
+        let mut a = sample_article();
+        assert_eq!(unrecognized_source_country(&a), None);
+        a["sourcecountry"] = json!(" Atlantis ");
+        assert_eq!(unrecognized_source_country(&a), Some("Atlantis"));
+        for blank in [json!(""), json!("  "), Value::Null, json!(42)] {
+            a["sourcecountry"] = blank;
+            assert_eq!(unrecognized_source_country(&a), None);
+        }
+    }
+
+    #[test]
     fn no_query_themes_yields_empty_themes() {
         let e = normalize(&sample_article()).unwrap();
         assert!(e.themes.is_empty());
@@ -427,9 +546,9 @@ mod tests {
             NormalizeError::MissingField("seendate")
         ));
 
-        // Unknown source country.
+        // A sourcecountry of the wrong JSON type is malformed, not unknown.
         let mut a = sample_article();
-        a["sourcecountry"] = json!("Atlantis");
+        a["sourcecountry"] = json!(42);
         assert!(matches!(
             normalize(&a).unwrap_err(),
             NormalizeError::InvalidValue {

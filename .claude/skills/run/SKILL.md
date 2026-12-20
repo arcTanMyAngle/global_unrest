@@ -39,12 +39,28 @@ Success (real GDELT reachable) would instead log `gdelt cycle ok records=…`.
 
 ## Headless launch with captured logs
 
+For a bounded live check, use the script instead of the manual recipe below:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1 -Minutes 2   # 1-3, -NoBuild to skip the build
+```
+
+It runs the debug app against a throwaway `LES_DATA_DIR` under
+`target/smoke/<timestamp>` (never the real database), closes the window
+gracefully at the deadline (force-stop only after 15 s), prints
+`shutdown: clean|forced|crashed(code)`, then the `live-report.ps1` table.
+Nonzero exit = failed sources, plus 100 for a crash or forced stop.
+
 `tracing_subscriber::fmt()` writes to stdout, not stderr — redirecting only
 stderr captures an empty file and looks exactly like an app that started but
-never ingested. Redirect both:
+never ingested. Redirect both. (With no stdout at all — a shortcut or
+Explorer launch of the release exe — logs go to
+`%LOCALAPPDATA%\LiveEarthSignals\live-earth-signals\data\logs\desktop.log`
+instead.)
 
 ```powershell
 $env:RUST_LOG = "info"
+$env:LES_DATA_DIR = "$env:TEMP\les_smoke_data"   # keep the real database out of it
 $proc = Start-Process -FilePath ".\target\debug\global-signal-desktop.exe" `
   -WorkingDirectory (Get-Location) -PassThru `
   -RedirectStandardOutput "$env:TEMP\les_app_out.log" `
@@ -73,7 +89,9 @@ Hard-won gotchas — follow exactly:
 4. Simulate clicks with `SetCursorPos(x, y)` (physical px) +
    `mouse_event(0x0002)` / `mouse_event(0x0004)` in the same DPI-aware
    process; `SetForegroundWindow(handle)` first, small sleeps between steps.
-5. Kill when done: `Stop-Process -Id $proc.Id -Force -Confirm:$false`.
+5. Stop when done: `$proc.CloseMainWindow(); $proc.WaitForExit(15000)` for
+   a graceful exit, and only if that returns false
+   `Stop-Process -Id $proc.Id -Force -Confirm:$false`.
 
 Additional lessons from past verification sessions:
 
@@ -94,8 +112,11 @@ Additional lessons from past verification sessions:
 9. Each PowerShell tool invocation is a fresh process: `Add-Type` for the
    Win32 helpers must be re-run in every call (types don't persist).
 
-A good end-to-end check: open Settings and About from the top bar to confirm
-per-source state and attribution render, then click a hotspot city (e.g. the
-Nairobi marker) and confirm the right-hand inspector fills with the country
-name, separate "Media attention" / "Event data" sections, the score bars
-(attention / unrest / spike / combined), confidence, themes, and headlines.
+A good end-to-end check: open the Settings and About pages from the left
+sidebar (Map, Timeline, Daily Events, Media, Settings, About) to confirm
+per-source state and attribution render, then go back to Map. Click a marker
+(e.g. near Nairobi) and confirm a small popup over the point lists its source
+and outlet domains; then click empty map beside a hotspot and confirm the
+right-hand inspector fills with the country name, separate "Media attention" /
+"Event data" sections, the score bars (attention / unrest / spike /
+combined), location confidence, top themes, and headlines.

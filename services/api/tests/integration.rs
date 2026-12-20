@@ -178,6 +178,31 @@ async fn full_api_surface_over_the_fixture_snapshot() {
             .unwrap()
             .contains("Nairobi")
     );
+    // Per-row attribution and country, used by the dashboard page.
+    assert_eq!(page1_rows[0]["country_iso"], "IDN");
+    assert_eq!(page1_rows[1]["country_iso"], "KEN");
+    assert!(
+        page1_rows
+            .iter()
+            .all(|r| !r["source"].as_str().unwrap().is_empty())
+    );
+    // Context the dashboard's detail view links out from: decoded theme and
+    // outlet lists, plus source links each carrying a video flag.
+    for r in page1_rows {
+        assert!(
+            r["themes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "synthetic")
+        );
+        assert!(r["outlet_domains"].is_array());
+        assert!(r["admin1"].is_null() || r["admin1"].is_string());
+        for link in r["links"].as_array().unwrap() {
+            assert!(link["url"].as_str().unwrap().starts_with("http"));
+            assert!(link["video"].is_boolean());
+        }
+    }
 
     let page2 = json_body(
         client
@@ -229,6 +254,18 @@ async fn full_api_surface_over_the_fixture_snapshot() {
     .await;
     assert!(openapi["paths"]["/events"].is_object());
     assert!(openapi["paths"]["/health"].is_object());
+
+    // GET /: the dashboard page, served outside the snapshot ETag layer.
+    let page = client.get(format!("{BASE}/")).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(
+        page.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert!(page.headers().get("etag").is_none());
+    assert!(page.text().await.unwrap().contains("Live Earth Signals"));
 
     // ETag / If-None-Match: a repeat request with the prior ETag gets 304.
     let first = client.get(format!("{BASE}/health")).send().await.unwrap();

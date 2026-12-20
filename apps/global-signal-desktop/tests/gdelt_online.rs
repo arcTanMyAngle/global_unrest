@@ -16,7 +16,8 @@ fn gdelt_fixture_events() -> Vec<core_types::GeoTemporalEvent> {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/source-gdelt/tests/data");
 
-    // DOC attention records (skip the deliberately-unmapped country).
+    // DOC attention records. The deliberately-unmapped country ("Atlantis")
+    // normalizes too, as an unlocated record (M9.1 A3).
     let doc_body = std::fs::read_to_string(base.join("doc_artlist_sample.json")).unwrap();
     let mut raws: Vec<RawRecord> = doc::articles(&doc_body)
         .unwrap()
@@ -70,5 +71,12 @@ fn refetch_deduplicates_and_leaves_buckets_unchanged() {
         .sum();
     assert_eq!(buckets_before, buckets_after, "buckets changed on re-fetch");
     assert_eq!(total_before, total_after);
-    assert_eq!(total_after as usize, events.len());
+    // Every located record lands in exactly one bucket; the unlocated DOC
+    // article is stored (and deduplicated above) but shades no region.
+    let located = events
+        .iter()
+        .filter(|e| e.location_precision.is_located())
+        .count();
+    assert_eq!(events.len() - located, 1, "one unlocated DOC article");
+    assert_eq!(total_after as usize, located);
 }

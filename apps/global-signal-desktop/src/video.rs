@@ -3,7 +3,7 @@
 //!
 //! **Why a webview and not a decoder.** Every source we can actually get
 //! video from serves it through a player *page*, not a media file: YouTube,
-//! Vimeo, TikTok, Telegram's post widget, Bluesky's embed. Turning a watch
+//! Vimeo, TikTok, Telegram's post widget. Turning a watch
 //! page into a stream URL is scraping, which this project does not do (see
 //! CLAUDE.md's hard rules), so the only legitimate way to play one is to let
 //! the provider's own published embed run. A webview is what runs it.

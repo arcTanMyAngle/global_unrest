@@ -7,6 +7,8 @@
 //! Color encodes [`EventKind`], shape encodes the reporting source — see
 //! [`crate::MarkerGlyph`].
 
+use std::sync::Arc;
+
 use core_types::EventKind;
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Painter, Pos2, Shape};
@@ -83,7 +85,7 @@ impl MarkerLayer {
                 .collect()
         });
         for mesh in meshes {
-            painter.add(Shape::mesh(mesh.clone()));
+            painter.add(Shape::mesh(Arc::clone(mesh)));
         }
     }
 
@@ -310,7 +312,8 @@ mod tests {
         // M1 acceptance: cached-mesh rebuild for 10k points must be cheap
         // (it happens on viewport change, not per frame). Generous budget
         // to avoid CI flakes; catches accidental per-point pathologies.
-        let points: Vec<MarkerInput> = (0..10_000)
+        // 12k rather than 10k so the points split evenly across all six glyphs.
+        let points: Vec<MarkerInput> = (0..12_000)
             .map(|i| MarkerInput {
                 lon: (i % 360) as f64 - 180.0,
                 lat: ((i * 7) % 170) as f64 - 85.0,
@@ -327,9 +330,9 @@ mod tests {
         let mesh = build_mesh(&points, &vp.affine(), 0.0, &MapStyle::default());
         let elapsed = start.elapsed();
         // 2000 points per glyph; the two quads contribute 4 vertices each,
-        // the two triangles 3, and the pentagon 5, so
-        // 2000 * (4 + 4 + 3 + 3 + 5).
-        assert_eq!(mesh.vertices.len(), 38_000);
+        // the two triangles 3, the pentagon 5, and the hexagon 6, so
+        // 2000 * (4 + 4 + 3 + 3 + 5 + 6).
+        assert_eq!(mesh.vertices.len(), 50_000);
         assert!(
             elapsed < std::time::Duration::from_millis(100),
             "10k-point mesh build took {elapsed:?} (budget 100ms)"

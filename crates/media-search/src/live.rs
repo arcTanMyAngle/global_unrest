@@ -12,13 +12,12 @@
 
 use core_types::SourceError;
 
-use crate::{MediaHit, MediaQuery, bluesky, gdelt, merge};
+use crate::{MediaHit, MediaQuery, gdelt, merge};
 
-/// On-demand media lookup across the keyless public APIs.
+/// On-demand media lookup against the keyless public API (GDELT DOC).
 pub struct MediaSearch {
     http: reqwest::Client,
     gdelt_endpoint: String,
-    bluesky_endpoint: String,
 }
 
 impl MediaSearch {
@@ -29,26 +28,22 @@ impl MediaSearch {
                 env!("CARGO_PKG_VERSION"),
                 " (civic-data research dashboard)"
             ))
-            .connect_timeout(std::time::Duration::from_secs(10))
+            // Connect covers the TLS handshake, which takes ~9-10 s at
+            // api.gdeltproject.org (ENGINEERING_NOTES). The 30 s total matches
+            // the desktop's per-leg Media budget, which bounds a retry anyway.
+            .connect_timeout(std::time::Duration::from_secs(20))
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| SourceError::Other(format!("building http client: {e}")))?;
         Ok(Self {
             http,
             gdelt_endpoint: gdelt::DOC_ENDPOINT.to_owned(),
-            bluesky_endpoint: bluesky::SEARCH_ENDPOINT.to_owned(),
         })
     }
 
     /// Point the GDELT leg at another host (tests use a local server).
     pub fn with_gdelt_endpoint(mut self, url: impl Into<String>) -> Self {
         self.gdelt_endpoint = url.into();
-        self
-    }
-
-    /// Point the Bluesky leg at another host (tests use a local server).
-    pub fn with_bluesky_endpoint(mut self, url: impl Into<String>) -> Self {
-        self.bluesky_endpoint = url.into();
         self
     }
 
@@ -65,35 +60,13 @@ impl MediaSearch {
         gdelt::hits(&self.get(url.as_str()).await?)
     }
 
-    /// Public Bluesky posts carrying video, for the query's place and window.
-    pub async fn bluesky(&self, query: &MediaQuery) -> Result<Vec<MediaHit>, SourceError> {
-        let url = bluesky::request_url(
-            &self.bluesky_endpoint,
-            &query.place,
-            &query.topic,
-            query.start,
-            query.end,
-            query.limit,
-        )?;
-        match self.get(url.as_str()).await {
-            Ok(body) => bluesky::hits(&body),
-            // Bluesky's public AppView now answers keyless `searchPosts` with
-            // an HTML "403 — Request forbidden by administrative rules" on
-            // both hosts. Name that instead of printing the gateway page.
-            Err(SourceError::Http(msg)) if is_bsky_search_closed(&msg) => Err(SourceError::Other(
-                "Bluesky now requires a login for post search, so this build cannot search Bluesky"
-                    .to_string(),
-            )),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Run both keyless legs and merge them.
+    /// Run the keyless leg and return its hits merged, plus any problem.
     ///
-    /// A failing provider does not fail the search: its error is returned
-    /// alongside whatever the others found, so one rate-limited API cannot
-    /// make the panel look empty. GDELT is asked first so a clip reached
-    /// through both a news article and a post is attributed to the article.
+    /// A failure is returned as a named problem rather than an empty list, so
+    /// a rate-limited API reads as "news is unavailable right now" and not as
+    /// "nothing happened in this place". The desktop drives [`Self::gdelt`]
+    /// directly alongside its Telegram leg; this is the one-call form for
+    /// callers that only want the keyless half.
     pub async fn search(&self, query: &MediaQuery) -> (Vec<MediaHit>, Vec<String>) {
         if !query.is_valid() {
             return (
@@ -101,18 +74,10 @@ impl MediaSearch {
                 vec!["a media search needs a place and a time window".to_string()],
             );
         }
-        let mut hits = Vec::new();
-        let mut problems = Vec::new();
-        for (label, result) in [
-            ("news", self.gdelt(query).await),
-            ("bluesky", self.bluesky(query).await),
-        ] {
-            match result {
-                Ok(found) => hits.extend(found),
-                Err(e) => problems.push(format!("{label}: {e}")),
-            }
+        match self.gdelt(query).await {
+            Ok(found) => (merge(found), Vec::new()),
+            Err(e) => (Vec::new(), vec![format!("news: {e}")]),
         }
-        (merge(hits), problems)
     }
 
     /// GET a URL as text.
@@ -160,15 +125,6 @@ impl MediaSearch {
 
 /// How long to wait before the single connect retry in [`MediaSearch::get`].
 const CONNECT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Recognize Bluesky's keyless-`searchPosts`-is-closed page. Both public
-/// hosts (`api.bsky.app` and `public.api.bsky.app`) now answer with an HTML
-/// `403 Forbidden — Request forbidden by administrative rules` (live-verified
-/// 2026-09-07), while other XRPC methods still answer keylessly. Match the
-/// distinctive phrase rather than a brittle whole-page comparison.
-fn is_bsky_search_closed(message: &str) -> bool {
-    message.contains("403") && message.contains("administrative rules")
-}
 
 /// A short, human sentence for a transport failure.
 ///

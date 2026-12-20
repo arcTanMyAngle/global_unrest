@@ -35,6 +35,42 @@ pub const NE_COUNTRIES: &str =
 /// suffix is how this repo retires a value shape instead.
 const DISABLED_SOURCES_KEY: &str = "disabled_sources_v1";
 
+/// How long changed filters wait before they are written to settings. A
+/// slider drag or a burst of typing changes `Filters` every frame; writing
+/// each one would put a SQLite write on the UI thread per frame. Changes are
+/// held while a pointer button is down and then saved at most this often, and
+/// `Drop for App` flushes whatever is still unsaved at exit.
+const FILTER_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What to do this frame with filters that first went unsaved at
+/// `dirty_since`.
+#[derive(Debug, PartialEq, Eq)]
+enum FilterSave {
+    /// A pointer button is held (mid-drag). Its release is an input event
+    /// that repaints, so no wake-up is needed.
+    Hold,
+    /// Write now.
+    Now,
+    /// Not yet; repaint after this long so an idle UI still saves.
+    After(std::time::Duration),
+}
+
+fn filter_save_step(
+    dirty_since: std::time::Instant,
+    now: std::time::Instant,
+    pointer_down: bool,
+) -> FilterSave {
+    if pointer_down {
+        return FilterSave::Hold;
+    }
+    let waited = now.saturating_duration_since(dirty_since);
+    if waited >= FILTER_SAVE_DEBOUNCE {
+        FilterSave::Now
+    } else {
+        FilterSave::After(FILTER_SAVE_DEBOUNCE - waited)
+    }
+}
+
 pub enum Phase {
     Loading(String),
     Ready,
@@ -83,6 +119,11 @@ pub struct Filters {
     pub conflict: bool,
     pub disruption: bool,
     pub other: bool,
+    /// City-wide daily crime totals (hexagon markers). Its own toggle because
+    /// crime is not unrest and never enters scoring. `serde(default)` keeps
+    /// settings saved before this toggle existed loadable.
+    #[serde(default = "default_true")]
+    pub crime: bool,
     /// Show news-attention observations as point markers too (the heatmap
     /// always carries attention; markers default to discrete events only).
     pub attention_markers: bool,
@@ -142,6 +183,7 @@ impl Default for Filters {
             conflict: true,
             disruption: true,
             other: true,
+            crime: true,
             attention_markers: false,
             chatter_markers: false,
             min_confidence: 0.0,
@@ -174,6 +216,9 @@ impl Filters {
         }
         if self.other {
             kinds.push(EventKind::Other);
+        }
+        if self.crime {
+            kinds.push(EventKind::Crime);
         }
         if self.attention_markers {
             kinds.push(EventKind::NewsAttention);
@@ -236,17 +281,17 @@ impl WindowLen {
 }
 
 /// How far back the timeline may reach. The raw storage extent can stretch
-/// months back (ACLED in particular carries a long historical record), which
+/// months back (UCDP in particular carries a long historical record), which
 /// is exactly what a live dashboard must not do by default: an anchored
 /// "today" strip would still let a scrub or playback run all the way back to
 /// the oldest stored row. `Recent` clamps the reach to the last 7 days;
 /// `Full` opens the whole stored extent for an explicit review of the older
-/// record (ACLED included).
+/// record (UCDP included).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineRange {
     /// Last 7 days (28 six-hour buckets), anchored at wall-clock now.
     Recent,
-    /// The whole stored extent, ACLED history included.
+    /// The whole stored extent, UCDP history included.
     Full,
 }
 
@@ -374,6 +419,9 @@ pub struct App {
     pub timeline: Timeline,
     pub filters: Filters,
     last_saved_filters: Filters,
+    /// When `filters` first differed from `last_saved_filters`; drives the
+    /// `FILTER_SAVE_DEBOUNCE` write. `None` while they match.
+    filters_dirty_since: Option<std::time::Instant>,
     dirty: bool,
 
     pending_buckets: Option<Reply<Vec<RegionBucket>>>,
@@ -470,6 +518,19 @@ pub struct App {
     /// The wanted-tile set last sent to the worker, so a stable view sends
     /// nothing and a pan sends a replacement exactly when the set changes.
     tiles_last_requested: Vec<TileId>,
+    /// Settings → Set up keys: unsaved drafts and the last save outcome.
+    pub keys: crate::credentials::KeyEditor,
+}
+
+/// Where the desktop keeps its databases and logs: `LES_DATA_DIR`, else the
+/// per-user local data directory (`%LOCALAPPDATA%\LiveEarthSignals\...`).
+pub fn data_dir() -> std::path::PathBuf {
+    match std::env::var("LES_DATA_DIR") {
+        Ok(d) => std::path::PathBuf::from(d),
+        Err(_) => directories::ProjectDirs::from("org", "LiveEarthSignals", "live-earth-signals")
+            .map(|d| d.data_local_dir().to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("var")),
+    }
 }
 
 impl App {
@@ -482,14 +543,7 @@ impl App {
         let countries = CountryIndex::from_geojson_str(NE_COUNTRIES)
             .map_err(|e| anyhow::anyhow!("country index: {e}"))?;
 
-        let data_dir = match std::env::var("LES_DATA_DIR") {
-            Ok(d) => std::path::PathBuf::from(d),
-            Err(_) => {
-                directories::ProjectDirs::from("org", "LiveEarthSignals", "live-earth-signals")
-                    .map(|d| d.data_local_dir().to_path_buf())
-                    .unwrap_or_else(|| std::path::PathBuf::from("var"))
-            }
-        };
+        let data_dir = data_dir();
         tracing::info!(dir = %data_dir.display(), "data directory");
 
         let ctx = cc.egui_ctx.clone();
@@ -533,6 +587,13 @@ impl App {
         let removed = store.purge_source(SourceId::Fixtures).wait()?;
         if removed > 0 {
             tracing::info!(removed, "legacy synthetic events removed");
+        }
+        // ACLED is a worker-only source now; the desktop no longer fetches
+        // it, so rows an older build stored would sit on the map un-refreshed
+        // and un-credited. Drop them the same way.
+        let removed = store.purge_source(SourceId::Acled).wait()?;
+        if removed > 0 {
+            tracing::info!(removed, "legacy ACLED events removed");
         }
         let pending_extent = Some(store.time_extent());
         let pending_log = Some(store.ingest_log(20));
@@ -591,6 +652,7 @@ impl App {
                 custom_range_error: None,
             },
             last_saved_filters: filters.clone(),
+            filters_dirty_since: None,
             filters,
             dirty: false,
             pending_buckets: None,
@@ -634,6 +696,7 @@ impl App {
             tiles_rx: Some(tiles_rx),
             tiles_handle,
             tiles_last_requested: Vec::new(),
+            keys: crate::credentials::KeyEditor::default(),
         };
 
         // Replay the saved off-switches before going online, so a disabled
@@ -652,7 +715,7 @@ impl App {
     }
 
     /// Raw storage-extent bucket count. Timeline UI must use
-    /// [`Self::timeline_total_buckets`] instead, so an ACLED-long history
+    /// [`Self::timeline_total_buckets`] instead, so a UCDP-long history
     /// cannot drag the strip back years when the reach is `Recent`.
     pub fn total_buckets(&self) -> i64 {
         self.extent
@@ -664,7 +727,7 @@ impl App {
     /// [`TimelineRange::Recent`] this is the raw extent clamped to the last
     /// 7 days relative to wall-clock now, so the strip, scrub, playback, and
     /// the map window all stop 7 days back by default. `Full` returns the raw
-    /// extent unchanged (ACLED's older record included).
+    /// extent unchanged (UCDP's older record included).
     pub fn timeline_extent(&self) -> Option<EpochWindow> {
         let (start, end) = self.extent?;
         match self.timeline.range {
@@ -883,7 +946,19 @@ impl App {
             match result {
                 Ok(report) => {
                     self.ingest_report = Some(report);
-                    self.refresh_metadata();
+                    // A batch that changed no event rows (all duplicates)
+                    // leaves extent, vocab, histogram and the map unchanged,
+                    // so skip the four metadata queries and the map requery.
+                    // Before Ready, keep refreshing: the extent reply is what
+                    // leaves the "storing events…" phase.
+                    if ingest_changed_events(&report) || !matches!(self.phase, Phase::Ready) {
+                        self.refresh_metadata();
+                    } else {
+                        if report.failures > 0 {
+                            self.pending_log = Some(self.store.ingest_log(20));
+                        }
+                        self.follow_now_without_new_data();
+                    }
                 }
                 Err(e) => self.phase = Phase::Error(format!("ingest: {e}")),
             }
@@ -1526,12 +1601,45 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(60));
     }
 
-    fn persist_settings(&mut self) {
-        if self.filters != self.last_saved_filters {
-            if let Err(e) = self.settings.set("filters_live_v1", &self.filters) {
-                tracing::warn!("saving filters: {e}");
-            }
-            self.last_saved_filters = self.filters.clone();
+    /// Debounced filter persistence (see `FILTER_SAVE_DEBOUNCE`): a slider
+    /// drag costs one write on release, not one per frame.
+    fn persist_settings(&mut self, ctx: &egui::Context) {
+        if self.filters == self.last_saved_filters {
+            self.filters_dirty_since = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let since = *self.filters_dirty_since.get_or_insert(now);
+        match filter_save_step(since, now, ctx.input(|i| i.pointer.any_down())) {
+            FilterSave::Hold => {}
+            FilterSave::Now => self.save_filters(),
+            FilterSave::After(wait) => ctx.request_repaint_after(wait),
+        }
+    }
+
+    /// Write the current filters. A failed write is logged and not retried
+    /// until the next change, so a broken settings file cannot cost a write
+    /// attempt every frame.
+    fn save_filters(&mut self) {
+        if let Err(e) = self.settings.set("filters_live_v1", &self.filters) {
+            tracing::warn!("saving filters: {e}");
+        }
+        self.last_saved_filters = self.filters.clone();
+        self.filters_dirty_since = None;
+    }
+
+    /// Keep an auto-following window on wall-clock "now" after a batch that
+    /// changed no data: the extent is unchanged, so only re-anchor locally and
+    /// requery the map if the window actually moved.
+    fn follow_now_without_new_data(&mut self) {
+        if !self.timeline.auto_follow {
+            return;
+        }
+        let before = self.current_window();
+        self.sync_window_to_now();
+        if self.current_window() != before {
+            self.dirty = true;
+            self.rebuild_histogram();
         }
     }
 
@@ -1546,7 +1654,7 @@ impl App {
     /// `timeline_histogram` array. Spans the *timeline reach* (7 days by
     /// default), not the raw storage extent — refreshed on ingest and on a
     /// reach change, never on scrub/window changes. Rows older than the
-    /// reachable floor are simply skipped, so ACLED history does not inflate
+    /// reachable floor are simply skipped, so UCDP history does not inflate
     /// the strip.
     fn rebuild_histogram(&mut self) {
         let Some((extent_start, _)) = self.timeline_extent() else {
@@ -1673,7 +1781,18 @@ impl eframe::App for App {
             self.fire_queries();
         }
         self.request_tiles(&ctx);
-        self.persist_settings();
+        self.persist_settings(&ctx);
+    }
+}
+
+/// eframe drops the app when the window closes, so this is the exit flush
+/// for a filter change still inside its debounce window. It runs before the
+/// fields drop, while the settings connection is still open.
+impl Drop for App {
+    fn drop(&mut self) {
+        if self.filters != self.last_saved_filters {
+            self.save_filters();
+        }
     }
 }
 
@@ -1716,9 +1835,15 @@ fn fade_alpha(age_secs: i64, window_span_secs: i64, floor: f32) -> f32 {
     1.0 - t * (1.0 - floor)
 }
 
+/// Whether an ingest batch changed stored event rows (inserted or pruned),
+/// i.e. whether extent, vocab, histogram and map queries can differ.
+fn ingest_changed_events(report: &IngestReport) -> bool {
+    report.inserted > 0 || report.pruned > 0
+}
+
 /// Clamp `extent`'s start to `now − 7 days`, bucket-aligned. This is the
 /// whole of [`TimelineRange::Recent`]: the tail stays the raw extent's tail,
-/// only the reachable past is bounded so an ACLED-long history cannot drag
+/// only the reachable past is bounded so a UCDP-long history cannot drag
 /// the timeline back years.
 fn clamp_recent_extent(extent: EpochWindow, now_epoch_s: i64) -> EpochWindow {
     let (start, end) = extent;
@@ -1729,8 +1854,8 @@ fn clamp_recent_extent(extent: EpochWindow, now_epoch_s: i64) -> EpochWindow {
 /// Position `start_bucket` so the window's right edge sits at wall-clock
 /// "now" (bucket-aligned), not at the raw data extent's tail. The extent's
 /// own max timestamp is the wrong anchor for "current": it can sit behind
-/// "now" (fresh launch, before every source has reported — ACLED in
-/// particular can hold a fixed months-old `LES_ACLED_WINDOW`) or ahead of it
+/// "now" (fresh launch, before every source has reported — UCDP in
+/// particular publishes a month or more behind) or ahead of it
 /// (NOAA alerts are timestamped by `onset`, which can be future-dated for a
 /// watch/warning issued ahead of the event). Either way the extent's tail is
 /// not "now", so it is not used as the anchor here — only as the clamp range.
@@ -1777,6 +1902,25 @@ fn parse_custom_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_save_holds_during_drag_and_waits_out_the_debounce() {
+        let t0 = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        // Mid-drag: never write, however long the button is held.
+        assert_eq!(filter_save_step(t0, t0 + ms(5_000), true), FilterSave::Hold);
+        // Fresh change: wait out the remainder of the window.
+        assert_eq!(
+            filter_save_step(t0, t0 + ms(100), false),
+            FilterSave::After(FILTER_SAVE_DEBOUNCE - ms(100))
+        );
+        // Released after the window: one write now.
+        assert_eq!(
+            filter_save_step(t0, t0 + FILTER_SAVE_DEBOUNCE, false),
+            FilterSave::Now
+        );
+        assert_eq!(filter_save_step(t0, t0 + ms(5_000), false), FilterSave::Now);
+    }
 
     #[test]
     fn fade_alpha_is_full_at_window_end_and_floor_at_window_start() {
@@ -1834,6 +1978,24 @@ mod tests {
         let extent = (10 * BUCKET_SECS, 20 * BUCKET_SECS);
         let now = 0;
         assert_eq!(now_anchored_start_bucket(extent, 4, now), 0);
+    }
+
+    /// An all-duplicate batch (the common steady-state re-fetch) or a
+    /// failures-only batch must not trigger the full metadata + map refresh;
+    /// any inserted or pruned row must.
+    #[test]
+    fn only_row_changing_batches_count_as_changed_events() {
+        let report = |inserted, duplicates, failures, pruned| IngestReport {
+            inserted,
+            duplicates,
+            failures,
+            pruned,
+        };
+        assert!(!ingest_changed_events(&report(0, 0, 0, 0)));
+        assert!(!ingest_changed_events(&report(0, 250, 0, 0)));
+        assert!(!ingest_changed_events(&report(0, 0, 3, 0)));
+        assert!(ingest_changed_events(&report(1, 250, 0, 0)));
+        assert!(ingest_changed_events(&report(0, 0, 0, 4)));
     }
 
     #[test]

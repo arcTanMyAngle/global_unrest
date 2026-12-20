@@ -11,9 +11,10 @@ signals without treating attention as truth. It keeps media attention,
 structured event data, official alerts, and aggregate chatter visibly
 separate; preserves provenance; and avoids person-level tracking.
 
-The current build includes the completed M1-M8 work and visualization batches
-V1-V3. The desktop ingests live GDELT, NOAA/NWS, IODA, Bluesky aggregate
-chatter, optional ACLED, and optional Telegram aggregate chatter, with a
+The current build includes the completed M1-M9 work, visualization batches
+V1-V3, and the shipped part of M10. The desktop ingests live GDELT, UCDP GED, Wikipedia Portal:Current events,
+city crime counts, NOAA/NWS, IODA, Bluesky aggregate chatter, and optional
+Telegram aggregate chatter, with a
 Settings screen for per-source state and an About screen for attribution. The
 optional slippy-tile basemap (M8) has shipped its compositing and live
 session-only fetch phases and is off by default; see
@@ -26,7 +27,7 @@ smoke-test path.
 - **Media attention** says that outlets or public feeds are covering
   something. It does not confirm the underlying claim.
 - **Provider event data** is a normalized report from GDELT Events or an
-  authorized provider such as ACLED. It can be corrected and is not
+  curated dataset such as UCDP GED. It can be corrected and is not
   infallible ground truth.
 - **Official alerts** are notices from the issuing agency, within that
   agency's coverage and update cycle.
@@ -59,6 +60,20 @@ instructions or a promise that an area is safe.
    cargo run -p global-signal-desktop
    ~~~
 
+3. On Windows, optionally install a launcher so the app starts with a
+   double-click and no terminal:
+
+   ~~~powershell
+   powershell -ExecutionPolicy Bypass -File scripts/install-shortcut.ps1
+   ~~~
+
+   This builds the release exe (which carries the app icon) and adds a "Live
+   Earth Signals" shortcut to the Desktop and the Start Menu, working from this
+   checkout so `.env` and `telegram.session` still resolve. Rebuild with
+   `cargo build --release -p global-signal-desktop` to update what the
+   shortcut runs; pass `-Uninstall` to remove it. Without a console, logs go
+   to `%LOCALAPPDATA%\LiveEarthSignals\live-earth-signals\data\logs\desktop.log`.
+
 The first build compiles bundled DuckDB and can take several minutes. Live
 updates start by default; set LES_ONLINE=0 to start with network polling
 paused. An empty database waits for live records rather than falling back to
@@ -73,13 +88,14 @@ synthetic data.
 | NOAA alert layer | Available | A US NWS weather-alert overlay separated visually from unrest signals, with graticule, country labels, and an in-app reading guide. |
 | Terrain imagery | Optional, off by default | Static NASA GIBS shaded-relief tiles composited under the data layers. Orientation only — never a record layer. Downloads the map area you look at, session-only (no disk). |
 | GDELT | Live | Global news metadata and CAMEO event records, plus opt-in GKG story-location attention (`gkg-live`). Coverage is not confirmation. |
-| ACLED | Live with authorized credentials | Curated conflict and civic-event records. Account access and available dates vary by tier. |
-| UCDP GED | Live with free token | Curated georeferenced conflict events (yearly freeze plus monthly candidates). The verified ACLED-analogue where ACLED is thin or date-restricted. |
+| UCDP GED | Live with free token | Curated georeferenced conflict events (yearly freeze plus monthly candidates). |
+| Wikipedia current events | Live, keyless | The day-by-day summary Wikipedia editors keep on Portal:Current events — armed conflicts, attacks, disasters, and other events, each tied to its ongoing story (for example the Myanmar civil war). Each item shades its country; it never draws a point. One-line summaries only; CC BY-SA 4.0. |
+| City crime | Live, keyless | Daily police-recorded crime totals for San Francisco, Seattle, Austin, and Dallas from each city's open-data portal, drawn as lime hexagons at city hall. City-wide counts by broad group (violent, property, drugs, other) — never individual incidents, and never part of unrest scores. |
 | NOAA/NWS | Live | Active US and territory alerts with usable polygon geometry. |
 | IODA | Live | Country-precision internet-outage severity. It shades regions and never creates a point marker. |
 | Bluesky | Live, aggregate-only | Keyless Jetstream chatter counts in completed five-minute windows. |
 | Telegram | Live with setup | Aggregate-only public-channel chatter from a curated allowlist, using a local MTProto session. |
-| Daily Events | Opt-in | A model-written, two-section digest for one UTC day of stored data. |
+| Daily Events | Opt-in | A model-written rundown of one UTC day of stored data — biggest stories first, each ongoing story kept together — in two separate sections (media attention, event data). |
 | Media research and playback | On demand | Public video lookup for one selected place and time window; results are transient and can play in-app on Windows or open in a browser. |
 | Settings and About | Available | Per-source state — compiled in, configured, cadence, last fetch, next poll — with a switch per source, plus full attributions, licence, and version. |
 | Services API | Available | Dockerized worker/API snapshots with conditional GET, pagination, OpenAPI, metrics, and health staleness reporting. |
@@ -92,8 +108,9 @@ synthetic data.
 | GDELT | 15 minutes | Upstream DOC, Events, and (opt-in) GKG feeds can be partial, delayed, or unavailable. |
 | NOAA/NWS | 10 minutes | US and territories only; zone-only alerts are not mapped. |
 | IODA | 15 minutes | Country precision only; never rendered as a point. |
-| ACLED | 12 hours | Requires authorized credentials; licensing and account date restrictions apply. |
 | UCDP GED | 24 hours | Requires a free personal access token (`UCDP_ACCESS_TOKEN`); 5,000 requests/day upstream. |
+| Wikipedia current events | 1 hour | Keyless; re-reads the last 3 UTC days because editors keep adding items; an item whose country cannot be named, or is ambiguous, is dropped rather than guessed. |
+| City crime | 12 hours | Keyless (optional `SOCRATA_APP_TOKEN`); only days at least 3 days old, because police data keeps changing for a few days; four US cities. |
 | Bluesky | 5 minutes | A continuous stream is published only as completed aggregate windows. |
 | Telegram | 15 minutes | Requires app credentials and a pre-created local session; reads only the curated public-channel allowlist (or a classified channel catalog when `LES_TELEGRAM_CHANNEL_CATALOG` is set). |
 
@@ -130,16 +147,33 @@ terms, with mandated citation strings rendered verbatim.
 
 ## Optional credentials, Daily Events, and media research
 
-ACLED uses ACLED_EMAIL and ACLED_PASSWORD from an authorized myACLED account.
-Some accounts are date-restricted; use
-LES_ACLED_WINDOW=YYYY-MM-DD|YYYY-MM-DD for a fixed inclusive historical
-window.
+The easiest way to add keys is inside the app: open **Settings → Set up keys**,
+paste the login or key for a feed, and press Save. Keys are saved to
+`credentials.env` in the app's own data folder (never the project folder),
+the screen only ever shows whether each key is set, and changes apply the next
+time the app starts. Keys in the environment or a `.env` file still win over
+keys saved there. Telegram is the exception: it needs the one-time sign-in
+below.
+
+The desktop does not use ACLED. ACLED remains available to the service
+worker only (its `acled-live` feature; see
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 
 UCDP GED uses UCDP_ACCESS_TOKEN — a free personal access token, requested
 by email from the UCDP maintainer (5,000 requests/day). The dataset is
-openly licensed for research reuse with attribution; it fills curated event
-data where ACLED is thin or an account is date-restricted (DRC/Great Lakes,
-the Sahel, the Horn).
+openly licensed for research reuse with attribution.
+
+Wikipedia current events needs no key. It reads the raw text of each day's
+Portal:Current events page and keeps each item's one-line summary, its
+story name, and the links it cites; no cited article is fetched. This is
+what keeps long-running wars such as Myanmar's civil war on the map day to
+day, where wire coverage and event datasets are thin or late.
+
+City crime needs no key. An optional free Socrata app token
+(`SOCRATA_APP_TOKEN`) raises the portals' rate limit; it is sent only as a
+request header. Only four cities are wired in today: Chicago and New York are
+held until their data licences are confirmed, and Los Angeles retired the
+dataset the app would have used.
 
 Telegram requires a dedicated account's TELEGRAM_API_ID and
 TELEGRAM_API_HASH, then a one-time local session setup:
@@ -159,6 +193,10 @@ defaulted. Volume from partisan, combatant, and state channels rolls up into
 its own claims lane, out of the neutral aggregate, and their Media results
 are labelled with the class in the attribution line.
 
+Daily Events is a rundown of the day: it opens with what defined the day,
+takes the biggest stories first, keeps each named ongoing story (a war, a
+crisis) together in one passage, and closes on what was quiet.
+
 To create a Daily Events digest, set GEMINI_API_KEY in .env or the process
 environment, open **daily events**, choose a UTC day with stored data, and
 click **generate digest**. Nothing is generated automatically. A digest is
@@ -170,18 +208,19 @@ section counts media attention only — aggregate chatter is not sent and is
 not described there — and official alerts appear in the event section
 explicitly named as warnings rather than as incidents. A bounded set of
 aggregate counts and permitted record metadata is sent to Google Gemini for a
-requested digest; ACLED row-level data is withheld and remains counts-only. Read the exact boundary in
+requested digest. Read the exact boundary in
 [Safety and privacy](docs/SAFETY_AND_PRIVACY.md#third-party-processing-google-gemini-api).
 
 The **media** page is a separate, user-directed research action. Pick a place,
 an optional topic, and a bounded time window; only then does the app search
-GDELT, public Bluesky posts, and the configured Telegram allowlist for video.
+GDELT and, when a Telegram session is configured, the Telegram allowlist for
+video.
 Nothing is fetched on a timer or written to the database. The providers are
 searched in parallel and results appear as each one answers, with a notice for
 any that is slow and a per-provider timeout rather than one long wait. News
-videos and unverified public posts are labelled separately. (Bluesky recently
-began requiring a login for post search, so that leg reports itself unavailable
-in builds that do not authenticate.) One-click topic
+videos and unverified public posts are labelled separately. (The Media page no
+longer searches Bluesky: Bluesky closed keyless post search, so that leg could
+only ever fail. Bluesky aggregate chatter on the map is unaffected.) One-click topic
 chips (war, crime, protest, flood, earthquake, wildfire, and storm) narrow the
 search, and a labelled link opens a YouTube search for the same place and topic
 in the browser. On Windows, supported
@@ -200,6 +239,27 @@ Once the worker has published a snapshot, the API is available at
 http://localhost:8080. See [docs/API.md](docs/API.md) for /health, /meta,
 /buckets, /events, /metrics, and /openapi.json.
 
+### On your phone (home Wi-Fi)
+
+The API also serves a phone-friendly list dashboard at `/`. To open it from
+an iPhone on the same Wi-Fi:
+
+1. On the PC, run `docker compose up`. Set LES_SEED_FIXTURES=0 if you want
+   live data only.
+2. Find the PC's IPv4 address with `ipconfig` (for example 192.168.1.20).
+3. Allow inbound TCP 8080 in Windows Defender Firewall. Apply the rule only
+   to the **Private** network profile, and make sure your home Wi-Fi is set
+   to Private.
+4. In Safari on the phone, open `http://192.168.1.20:8080/`. You can then
+   use Share → Add to Home Screen.
+
+Tap any row to open its source articles and videos, or to search news and
+video sites for that event.
+
+This is for your LAN only. Do not port-forward 8080 or expose the page
+publicly. ACLED rows stay excluded from the page unless you set
+LES_API_ALLOW_ACLED=1.
+
 The worker owns its DuckDB database and publishes immutable Parquet snapshots.
 The API reads only those snapshots; it never opens the worker database. The
 worker loads fixtures at startup for its service/test path, then can ingest
@@ -212,7 +272,9 @@ live-only worker. Do not expose ACLED-bearing snapshots publicly.
 flowchart LR
     subgraph Sources["Live runtime sources"]
         GDELT["GDELT"]
-        ACLED["ACLED (authorized)"]
+        UCDP["UCDP GED"]
+        WIKI["Wikipedia current events"]
+        CRIME["city crime counts"]
         NOAA["NOAA/NWS"]
         IODA["IODA"]
         BSKY["Bluesky aggregate chatter"]
@@ -237,6 +299,7 @@ flowchart LR
     QUERY --> SEARCH["on-demand media search"]
     SEARCH --> MEDIA["media page + player"]
 
+    ACLED["ACLED (authorized, worker/API only)"] --> WORKER
     FIX["Fixtures: tests and service smoke only"]
     FIX -.-> WORKER
     subgraph Services["Worker and read-only API"]
@@ -268,9 +331,11 @@ no-default-features coverage — is in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#common-commands).
 
 CI runs the workspace gates on Windows and Linux; source-feature checks for
-ACLED, NOAA, IODA, Bluesky, Telegram, and the desktop-only gemini-live,
-media-live, video-embed, and tiles-live features; the full feature union;
-Daily Events and media-search mock suites; Docker Compose smoke coverage; and
+ACLED (worker), UCDP, city crime, Wikipedia current events, NOAA, IODA,
+Bluesky, Telegram, GDELT GKG, and the desktop-only gemini-live, media-live,
+video-embed, and tiles-live features; the full feature union; the ACLED,
+UCDP, crime, Wikipedia, NOAA, IODA, Bluesky, Daily Events, and media-search
+mock suites; an analytics bench smoke run; Docker Compose smoke coverage; and
 cargo-deny. Tag-driven releases build desktop binaries and publish worker/API
 images.
 
@@ -286,23 +351,26 @@ images.
 | [docs/SCORING.md](docs/SCORING.md) | Transparent scoring and baseline design. |
 | [docs/VISUALIZATION.md](docs/VISUALIZATION.md) | Shipped V1-V3 visualization decisions and guardrails. |
 | [docs/SAFETY_AND_PRIVACY.md](docs/SAFETY_AND_PRIVACY.md) | Hard safety rules, licensing, bias, retention, and Daily Events/media boundaries. |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestone record, open operational items, and the remaining basemap and M9 direction. |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestone record, open operational items, and the v1.0.0 finish line. |
 | [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) | Build/linking traps, source behavior that looks like a bug, and verification discipline. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow and verification requirements. |
 | [CHANGELOG.md](CHANGELOG.md) | Milestone-tied release history. |
 
 ## Status and direction
 
-Completed: M1-M8, visualization V1-V3, and the IODA, Bluesky, Telegram,
+Completed: M1-M9, visualization V1-V3, and the IODA, Bluesky, Telegram,
 Daily Events, and on-demand media-research layers. M8 added source
 attribution, the Settings and About screens, CI benches, an ingest-tick
 profiling pass, and chatter segmentation for unsegmented scripts, and shipped
 the first two slippy-tile basemap phases (compositing, and live session-only
-GIBS fetch).
+GIBS fetch). M9 ("Truth") closed the signal contract; of its GDELT follow-up
+(M9.1) the coverage ledger is done and A3 remains open. M10 has partly
+shipped: UCDP GED, Wikipedia current events, city crime counts, and the
+Telegram catalog, with ACLED moved to worker/API-only. Voluntary on-scene
+publishing, formerly M9, is deferred as M12.
 
-Next: the basemap's disk-cache and Settings phase (Phase 3 in
-[docs/BASEMAP.md](docs/BASEMAP.md)) and safety-gated M9 voluntary on-scene
-publishing. See [docs/ROADMAP.md](docs/ROADMAP.md) for the current plan.
+Next: the v1.0.0 release. The remaining work is the "Finish line" plan in
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Safety, data, and attribution
 
@@ -316,7 +384,11 @@ publishing. See [docs/ROADMAP.md](docs/ROADMAP.md) for the current plan.
 - The desktop stores source metadata, not article bodies. ACLED narratives are
   not stored or redistributed; ACLED data must not be publicly served.
 - GDELT is used with attribution. UCDP GED is used with attribution under
-  its open research-reuse licence. Natural Earth country data is public
+  its open research-reuse licence. Wikipedia current-events items are
+  CC BY-SA 4.0 (Wikipedia contributors) and each links to its day's page.
+  City crime counts come from San
+  Francisco (DataSF, PDDL 1.0), Seattle and Austin (public domain), and
+  Dallas (ODC-BY 1.0), with attribution. Natural Earth country data is public
   domain. NOAA/NWS is US government public-domain data. IODA, Bluesky, and
   Telegram use the constraints documented in
   [Safety and privacy](docs/SAFETY_AND_PRIVACY.md).

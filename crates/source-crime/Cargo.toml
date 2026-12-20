@@ -1,0 +1,37 @@
+[package]
+name = "source-crime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# US city police-recorded crime, aggregated on the server. Four city open-data
+# portals (San Francisco, Seattle, Austin, Dallas) publish incident tables on
+# Socrata; this crate asks each one for *counts* per day and category through
+# a SoQL `$group` query, folds the categories into four broad groups, and
+# never receives an incident row, address, or narrative. Keyless: an optional
+# Socrata app token (SOCRATA_APP_TOKEN) only raises the anonymous rate limit
+# and travels as the `X-App-Token` header, never in a URL. Licences and the
+# review checklist are in docs/SAFETY_AND_PRIVACY.md. The live path is
+# feature-gated; the catalog, classifier, and normalization are pure.
+
+[features]
+default = []
+live = ["dep:reqwest", "dep:url"]
+
+[dependencies]
+core-types.workspace = true
+geo-utils.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+reqwest = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Mock Socrata server for the `live` integration tests (tests/live_mock.rs).
+tokio.workspace = true
+
+[lints]
+workspace = true

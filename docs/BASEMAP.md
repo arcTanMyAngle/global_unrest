@@ -196,7 +196,9 @@ That single ordering decision answers every failure mode without any new state:
   land fill in the same colours as always. Not a gap, not a checkerboard; the
   map is continuous everywhere and merely more detailed in places.
 - Provider outage, DNS failure, TLS failure, 429 → the fetcher backs off and
-  the map degrades to the case above. Failures are counted and surfaced in the
+  the map degrades to the case above. The worker keeps its own timer for the
+  backoff, so held-back tiles are retried when it elapses without waiting for
+  the user to pan. Failures are counted and surfaced in the
   Settings source-state list as a tile-layer status line, never as a modal.
 - Mid-pan cache eviction → see §4; eviction may not touch a tile in the current
   visible set, so the visible world cannot lose pixels it is drawing.

@@ -1,6 +1,6 @@
 //! Attribution and configuration-state metadata for every ingest source and
 //! every non-source third-party leg (Daily Events' Google Gemini call, the
-//! Media page's on-demand GDELT/Bluesky/Telegram lookups).
+//! Media page's on-demand GDELT/Telegram lookups).
 //!
 //! This is a static data table, not a UI. It exists so a Settings/About
 //! screen (M8 S4) can render licence terms, required verbatim citations, and
@@ -12,7 +12,7 @@
 /// Every attribution surface the Settings/About screen renders: one entry
 /// per [`crate::SourceId`] (its ingest leg) plus the non-source third-party
 /// legs that are not a `SignalSource` — Daily Events' Google Gemini call and
-/// the Media page's on-demand GDELT/Bluesky/Telegram lookups, which run
+/// the Media page's on-demand GDELT/Telegram lookups, which run
 /// under different terms and bounds than those same providers' ingest use
 /// (CLAUDE.md: "The Media page is also separate from sources and storage").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,7 +20,6 @@ pub enum AttributionSubject {
     Source(crate::SourceId),
     GoogleGemini,
     MediaGdelt,
-    MediaBluesky,
     MediaTelegram,
 }
 
@@ -29,7 +28,7 @@ impl AttributionSubject {
     /// Keep in sync with [`attribution_for`]'s match arms — both are
     /// exhaustive over `SourceId` so a new variant fails the build, not just
     /// a test, until this array and that match are both updated.
-    pub const ALL: [AttributionSubject; 12] = [
+    pub const ALL: [AttributionSubject; 13] = [
         AttributionSubject::Source(crate::SourceId::Fixtures),
         AttributionSubject::Source(crate::SourceId::Gdelt),
         AttributionSubject::Source(crate::SourceId::Acled),
@@ -38,9 +37,10 @@ impl AttributionSubject {
         AttributionSubject::Source(crate::SourceId::Bluesky),
         AttributionSubject::Source(crate::SourceId::Telegram),
         AttributionSubject::Source(crate::SourceId::Ucdp),
+        AttributionSubject::Source(crate::SourceId::CityCrime),
+        AttributionSubject::Source(crate::SourceId::Wikipedia),
         AttributionSubject::GoogleGemini,
         AttributionSubject::MediaGdelt,
-        AttributionSubject::MediaBluesky,
         AttributionSubject::MediaTelegram,
     ];
 }
@@ -71,8 +71,9 @@ pub struct SourceAttribution {
     /// Env var *names* the credentialed path reads — never a value. Empty
     /// for a keyless leg.
     pub env_vars: &'static [&'static str],
-    /// Desktop Cargo feature gating this leg's live network path, matching
-    /// the `*-live` names in `apps/global-signal-desktop/Cargo.toml`.
+    /// Cargo feature gating this leg's live network path, matching the
+    /// `*-live` names in `apps/global-signal-desktop/Cargo.toml` — except
+    /// ACLED's `acled-live`, which is a `workers` feature (worker/API-only).
     /// `None` when the leg is unconditionally compiled (no opt-out exists).
     pub feature_flag: Option<&'static str>,
 }
@@ -140,7 +141,6 @@ pub fn attribution_for(subject: AttributionSubject) -> SourceAttribution {
         AttributionSubject::Source(source) => attribution_for_source(source),
         AttributionSubject::GoogleGemini => GOOGLE_GEMINI,
         AttributionSubject::MediaGdelt => MEDIA_GDELT,
-        AttributionSubject::MediaBluesky => MEDIA_BLUESKY,
         AttributionSubject::MediaTelegram => MEDIA_TELEGRAM,
     }
 }
@@ -156,6 +156,8 @@ fn attribution_for_source(source: crate::SourceId) -> SourceAttribution {
         SourceId::Bluesky => BLUESKY,
         SourceId::Telegram => TELEGRAM,
         SourceId::Ucdp => UCDP,
+        SourceId::CityCrime => CITY_CRIME,
+        SourceId::Wikipedia => WIKIPEDIA,
     }
 }
 
@@ -283,6 +285,48 @@ const UCDP: SourceAttribution = SourceAttribution {
     feature_flag: Some("ucdp-live"),
 };
 
+/// Sources: each portal's dataset page, checked 2026-11-28.
+/// - San Francisco Police Department Incident Reports (data.sf.gov
+///   `wg3w-h783`): ODC Public Domain Dedication and License (PDDL) 1.0; the
+///   portal asks that re-identification of individuals not be attempted.
+/// - Seattle SPD Crime Data (data.seattle.gov `tazs-3rd5`): Public Domain.
+/// - Austin Crime Reports (data.austintexas.gov `fdj4-gpfu`): Public Domain.
+/// - Dallas Police Incidents (dallasopendata.com `qv6i-rri7`): ODC
+///   Attribution License (ODC-BY) 1.0, which requires the attribution below.
+///
+/// Only server-side aggregate counts are fetched (city × day × category), so
+/// no incident address, narrative, or person field ever reaches this app.
+/// The optional `SOCRATA_APP_TOKEN` raises the anonymous throttle; it is sent
+/// as the `X-App-Token` header and named in
+/// `crates/source-crime/src/live.rs` `CityCrimeSource::from_env`.
+const CITY_CRIME: SourceAttribution = SourceAttribution {
+    display_name: "US city police-recorded crime (San Francisco, Seattle, Austin, Dallas open data)",
+    homepage_url: Some("https://dev.socrata.com/"),
+    licence_label: "San Francisco: PDDL 1.0; Seattle and Austin: Public Domain; Dallas: ODC-BY 1.0. Aggregate daily counts only; optional free app token",
+    attribution_text: Some(
+        "Crime data: San Francisco Police Department (DataSF); Seattle Police Department; City of Austin Police Department; Dallas Police Department (Dallas OpenData, ODC-BY 1.0).",
+    ),
+    credentials_required: false,
+    env_vars: &["SOCRATA_APP_TOKEN"],
+    feature_flag: Some("crime-live"),
+};
+
+/// Source: Wikipedia's reuse terms (https://en.wikipedia.org/wiki/Wikipedia:Reusing_Wikipedia_content)
+/// — text is CC BY-SA 4.0; reuse must credit the authors (a link to the page
+/// suffices) and share alike. The app keeps a one-sentence item summary as a
+/// headline plus the page URL, so every stored row links back to its page.
+const WIKIPEDIA: SourceAttribution = SourceAttribution {
+    display_name: "Wikipedia — Portal:Current events (daily rundown)",
+    homepage_url: Some("https://en.wikipedia.org/wiki/Portal:Current_events"),
+    licence_label: "CC BY-SA 4.0; one-sentence item summaries with a link back to the day's page; keyless",
+    attribution_text: Some(
+        "Daily items from Wikipedia, Portal:Current events, by Wikipedia contributors, licensed CC BY-SA 4.0.",
+    ),
+    credentials_required: false,
+    env_vars: &[],
+    feature_flag: Some("wikipedia-live"),
+};
+
 /// Source: Telegram API Terms of Service
 /// (https://core.telegram.org/api/terms), checked 2026-08-17 — apps must
 /// "make it clear that [they] use the Telegram API and [are] part of the
@@ -338,22 +382,6 @@ const MEDIA_GDELT: SourceAttribution = SourceAttribution {
     feature_flag: Some("media-live"),
 };
 
-/// The Media page's on-demand Bluesky public-post video lookup — a bounded,
-/// user-directed query (docs/SAFETY_AND_PRIVACY.md "On-demand media
-/// lookup"), distinct from [`BLUESKY`]'s aggregate ingest: results here
-/// carry a public post URL and outlet/handle attribution rather than a
-/// count. Gated by `media-live`, same as [`MEDIA_GDELT`].
-const MEDIA_BLUESKY: SourceAttribution = SourceAttribution {
-    display_name: "Bluesky (Media page video lookup)",
-    homepage_url: Some("https://bsky.app/"),
-    licence_label: "Keyless public API; bounded, user-directed lookup only \
-                     (docs/SAFETY_AND_PRIVACY.md)",
-    attribution_text: None,
-    credentials_required: false,
-    env_vars: &[],
-    feature_flag: Some("media-live"),
-};
-
 /// The Media page's on-demand Telegram video lookup. Reuses the same
 /// session and credentials as ingest ([`TELEGRAM`]) read-only
 /// (`crates/source-telegram/src/live.rs` `TelegramSource::read_only`,
@@ -384,7 +412,7 @@ mod tests {
     /// no row is silently empty.
     #[test]
     fn every_subject_has_a_populated_row() {
-        assert_eq!(AttributionSubject::ALL.len(), 8 + 4);
+        assert_eq!(AttributionSubject::ALL.len(), 10 + 3);
         for subject in AttributionSubject::ALL {
             let row = attribution_for(subject);
             assert!(!row.display_name.is_empty());
@@ -419,6 +447,8 @@ mod tests {
             SourceId::Bluesky,
             SourceId::Telegram,
             SourceId::Ucdp,
+            SourceId::CityCrime,
+            SourceId::Wikipedia,
         ] {
             assert_eq!(
                 covered.iter().filter(|&&c| c == id).count(),

@@ -17,14 +17,16 @@ members = [
     "crates/source-noaa",
     "crates/source-telegram",
     "crates/source-ucdp",
+    "crates/source-crime",
+    "crates/source-wikipedia",
     "crates/storage",
     "services/api",
     "services/workers",
 ]
 
 [workspace.package]
-# Version is milestone-tied (0.<milestone>.0), not SemVer — see
-# CHANGELOG.md and docs/ROADMAP.md's M6 version-bump policy.
+# Version was milestone-tied (0.<milestone>.0) until v1.0.0 — see the
+# versioning note in docs/ROADMAP.md. Bump it with scripts/release.ps1.
 version = "0.9.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -51,6 +53,8 @@ source-ioda = { path = "crates/source-ioda" }
 source-noaa = { path = "crates/source-noaa" }
 source-telegram = { path = "crates/source-telegram" }
 source-ucdp = { path = "crates/source-ucdp" }
+source-crime = { path = "crates/source-crime" }
+source-wikipedia = { path = "crates/source-wikipedia" }
 storage = { path = "crates/storage" }
 
 # External crates — pinned at the workspace level; do not re-declare versions

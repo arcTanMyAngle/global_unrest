@@ -15,6 +15,8 @@
 //! [`DASHES_PER_RING`] dashes at any zoom. Passing a fixed dash length instead
 //! would make a zoomed-in cell generate thousands of segments per frame.
 
+use std::sync::Arc;
+
 use egui::{Painter, Pos2, Shape, Stroke};
 use geo_utils::Affine;
 
@@ -132,7 +134,7 @@ impl AlertLayer {
             offsets.iter().map(|&o| fill.to_mesh(aff, o)).collect()
         });
         for m in meshes {
-            painter.add(Shape::mesh(m.clone()));
+            painter.add(Shape::mesh(Arc::clone(m)));
         }
 
         let stroke = Stroke::new(OUTLINE_WIDTH, style.alert_outline);

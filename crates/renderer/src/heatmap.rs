@@ -1,6 +1,8 @@
 //! Heatmap layer: H3 cells with normalized intensities → translucent
 //! fan-triangulated cell polygons (cached GeoMesh).
 
+use std::sync::Arc;
+
 use egui::{Color32, Painter, Shape};
 use geo_utils::Affine;
 
@@ -113,7 +115,7 @@ impl HeatmapLayer {
             offsets.iter().map(|&o| mesh.to_mesh(aff, o)).collect()
         });
         for m in meshes {
-            painter.add(Shape::mesh(m.clone()));
+            painter.add(Shape::mesh(Arc::clone(m)));
         }
     }
 }

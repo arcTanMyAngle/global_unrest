@@ -7,20 +7,20 @@ The single normalized record every source adapter produces.
 | Field | Type | Notes |
 |---|---|---|
 | `id` | `u64` | Deterministic FNV-1a hash of `(source, source_event_id)` — re-ingesting the same record is idempotent. |
-| `source` | `SourceId` | `Fixtures` \| `Gdelt` \| `Acled` \| `Noaa` \| `Ioda` \| `Bluesky` \| `Telegram` \| `Ucdp`. |
+| `source` | `SourceId` | `Fixtures` \| `Gdelt` \| `Acled` \| `Noaa` \| `Ioda` \| `Bluesky` \| `Telegram` \| `Ucdp` \| `CityCrime` \| `Wikipedia`. |
 | `source_event_id` | `String` | Source-native identifier. |
 | `family` | `SignalFamily` | `MediaAttention` \| `Chatter` \| `RecordedEvent` \| `OfficialAlert` \| `Measurement`. **Ask this, never `kind`** — it decides scoring, digest, and display membership. See docs/SIGNAL_MODEL.md. |
-| `kind` | `EventKind` | Within-family subtype, not an independent axis: `NewsAttention` \| `Chatter` \| `Protest` \| `Conflict` \| `Disruption` \| `Alert` \| `Measurement` \| `Other`. Must satisfy `family.permits(kind)`; an off-matrix pair is a normalization error. |
+| `kind` | `EventKind` | Within-family subtype, not an independent axis: `NewsAttention` \| `Chatter` \| `Protest` \| `Conflict` \| `Disruption` \| `Crime` \| `Alert` \| `Measurement` \| `Other`. Must satisfy `family.permits(kind)`; an off-matrix pair is a normalization error. |
 | `themes` | `Vec<String>` | Coarse topic tags from the source. |
 | `ts_utc` | `DateTime<Utc>` | Event/observation time. |
 | `ingested_at` | `DateTime<Utc>` | Set at normalization. |
-| `lat`, `lon` | `f64` | WGS84. |
+| `lat`, `lon` | `f64` | WGS84. `0.0` on an `Unlocated` record, where they mean nothing. |
 | `location_role` | `LocationRole` | What the coordinates *mean*: `EventSite` \| `MentionedPlace` \| `PublisherOrigin` \| `ReportingJurisdiction`. A `PublisherOrigin` record says where a story was filed, not where anything happened. |
-| `location_precision` | `LocationPrecision` | `Country` \| `Admin1` \| `City` \| `Exact`. |
+| `location_precision` | `LocationPrecision` | `Unlocated` \| `Country` \| `Admin1` \| `City` \| `Exact` (coarsest to finest). `Unlocated` = the source named no place this system can resolve; see the precision rendering contract. |
 | `location_confidence` | `f32` | 0–1. |
-| `country_iso` | `String` | ISO 3166-1 alpha-3. |
+| `country_iso` | `String` | ISO 3166-1 alpha-3; empty on an `Unlocated` record. |
 | `admin1` | `Option<String>` | |
-| `h3_cell` | `u64` | H3 cell at **resolution 3** (canonical); parents derived, never stored. |
+| `h3_cell` | `u64` | H3 cell at **resolution 3** (canonical); parents derived, never stored. `UNLOCATED_H3_CELL` (`0`, never a valid H3 index) on, and only on, an `Unlocated` record — `validate` enforces both directions. |
 | `volume_count` | `u32` | How much of **the family's own unit** this record represents — articles, posts, records, alerts, or samples. Never summed across families. See counting semantics below. |
 | `distinct_source_count` | `u32` | Distinct outlets behind this record. Meaningful for `MediaAttention` and for coverage *of* a `RecordedEvent`; **zero** for chatter, alerts, and measurements. |
 | `severity` | `Option<f32>` | 0–1 when the source provides one. |
@@ -38,7 +38,7 @@ docs/SIGNAL_MODEL.md is the contract, enforced by `SignalFamily::permits`,
 |---|---|---|:--:|:--:|:--:|---|
 | `MediaAttention` | `NewsAttention` | articles | no | yes | yes (attention term) | attention section |
 | `Chatter` | `Chatter` | posts | no | **no** | **no** | **excluded** |
-| `RecordedEvent` | `Protest`/`Conflict`/`Disruption`/`Other` | records | **yes** | yes | yes (unrest term) | event section |
+| `RecordedEvent` | `Protest`/`Conflict`/`Disruption`/`Other`/`Crime` (`Crime` never enters scoring) | records | **yes** | yes | yes (unrest term) | event section |
 | `OfficialAlert` | `Alert` | alerts | **no** | no | no | event section, labelled official |
 | `Measurement` | `Measurement` | samples | no | no | no | excluded |
 
@@ -70,12 +70,20 @@ Sources often geocode to country/admin centroids. Rendering a
 `Country`/`Admin1`-precision record as a point paints a fake hotspot in the
 middle of a country. The contract, enforced in the renderer: **only `City`
 and `Exact` records render as point markers; `Country` and `Admin1` records
-contribute to region-level shading only.**
+contribute to region-level shading only.** `Unlocated` records do neither:
+bucket scoring skips the sentinel cell, so they create no region bucket,
+family bucket, or baseline, and the point query (and so the API's `/events`)
+never returns them. They are still stored and still count in location-free
+totals (the timeline histogram, Daily Events attention records, articles, and
+outlets), but Daily Events never lists them as a place, and tags their
+headlines `country unknown`.
 
 ### Current source identifiers
 
 The current SourceId enum includes Fixtures, Gdelt, Acled, Noaa, Ioda,
-Bluesky, Telegram, and Ucdp. Fixtures are test/service-smoke input only; the
+Bluesky, Telegram, Ucdp, CityCrime, and Wikipedia (`wikipedia`; raw record
+`RawRecord::WikipediaItem`, one parsed Portal:Current events item). Acled
+rows come only from the service worker; the desktop no longer ingests them. Fixtures are test/service-smoke input only; the
 desktop removes legacy fixture rows and never loads them at runtime.
 
 ### Source attribution (core-types)
@@ -84,7 +92,7 @@ desktop removes legacy fixture rows and never loads them at runtime.
 `crates/core-types/src/attribution.rs` are a static data table, not I/O: one
 row per `SourceId` ingest leg plus the non-source third-party legs that are
 not a `SignalSource` — the Daily Events Google Gemini call, and the Media
-page's on-demand GDELT/Bluesky/Telegram lookups, which run under different
+page's on-demand GDELT/Telegram lookups, which run under different
 terms and bounds than those providers' ingest use.
 
 | Field | Type | Notes |
@@ -95,7 +103,7 @@ terms and bounds than those providers' ingest use.
 | `attribution_text` | `Option<&'static str>` | Verbatim upstream citation string when one is mandated (GDELT, ACLED, UCDP); `None` otherwise — never a paraphrase. ACLED's is a template carrying an access-date slot; see below. |
 | `credentials_required` | `bool` | |
 | `env_vars` | `&'static [&'static str]` | Env var **names** the credentialed path reads — never a value (product rule 5). |
-| `feature_flag` | `Option<&'static str>` | Desktop Cargo feature gating the live network path (e.g. `acled-live`); `None` when unconditionally compiled. |
+| `feature_flag` | `Option<&'static str>` | Desktop Cargo feature gating the live network path (e.g. `ucdp-live`); `None` when unconditionally compiled. |
 
 `SourceAttribution::is_configured()` reports whether the required env vars
 are set and non-empty — the same check every live source's own `from_env`
@@ -139,8 +147,11 @@ fallible per record → `ingest_log`):
   Restoring a story-located attention layer depends on the GDELT GEO/GKG
   spike, not on relabelling this one. `source_event_id` is
   the article URL (stable dedup key). Themes come from the query (a DOC query
-  is usually *for* a theme), lower-cased. Unknown source countries fail per
-  record — never guessed. See `source-gdelt::country`.
+  is usually *for* a theme), lower-cased. An absent, empty, or unrecognised
+  source country is never guessed: the article is kept at `Unlocated`
+  precision (no coordinates, no country, no region; the fetcher logs the
+  distinct unknown names once per batch at info level). Only a `sourcecountry` of the wrong JSON type fails the
+  record. See `source-gdelt::country`.
 - **Events 2.0 15-minute CSV-zip dumps** → discrete events. Each 61-column row
   has real `ActionGeo` coordinates; the geo type maps to precision (1=Country,
   2/5=Admin1, 3/4=City). **Only unrest signals are kept**: CAMEO
@@ -150,7 +161,10 @@ fallible per record → `ingest_log`):
   derived from the Goldstein scale (hostile half → [0,1]); `source_event_id`
   is `GLOBALEVENTID`; FIPS `ActionGeo_CountryCode` → ISO-A3 via
   `source-gdelt::country`. Events dumps carry no GKG themes, so `themes` is
-  empty.
+  empty. Dumps (Events and GKG) are fetched from
+  `storage.googleapis.com/data.gdeltproject.org`; if the window
+  `lastupdate.txt` names is not published yet, up to four earlier windows are
+  tried, and the coverage-ledger row records the window actually fetched.
 
 ## IODA normalization
 
@@ -456,7 +470,7 @@ parents via `geo_utils::cell_parent` at display time). Carries:
   window_end, status)` with an ETag/filename/error `detail`. The `ok` rows are
   what the GKG backfill driver subtracts from its full tiling to learn what
   still needs fetching; `failed`/`truncated` rows are gaps, and a config or
-  adapter-version change starts a fresh ledger line (docs/GDELT_GEO_GKG.md).
+  adapter-version change starts a fresh ledger line (docs/adr/0002-gdelt-gkg-over-geo.md).
   Insertion is idempotent per key.
 
 ### Migration 0004 — signal families
@@ -475,6 +489,8 @@ adapters writing to one `SourceId`:
 | `gdelt` + `news_attention` | `MediaAttention` / `PublisherOrigin` |
 | other `news_attention` | `MediaAttention` / `MentionedPlace` |
 | `gdelt` Events, `acled`, `ucdp` | `RecordedEvent` / `EventSite` |
+| `wikipedia` | `RecordedEvent` / `EventSite`, country precision (kind `conflict`, `disruption`, or `other`) |
+| `city_crime` | `RecordedEvent` / `ReportingJurisdiction` (city-hall point; kind `crime` never enters scoring) |
 | `noaa` | `OfficialAlert` / `ReportingJurisdiction` (leaves the unrest count) |
 | `ioda` | `RecordedEvent` / `EventSite` (a measured outage is a record) |
 | `bluesky`, `telegram` | `Chatter` / `MentionedPlace`, class `Unspecified` |
@@ -499,7 +515,7 @@ failed windows, truncation, or a query change. The key is
 `(provider, config_hash, adapter_version, window_start, window_end, status)`;
 GKG/Events windows are the immutable 15-minute files (filename = window, ETag
 = content hash), and DOC rows exist because of the measured 429/truncation
-behaviour (docs/GDELT_GEO_GKG.md). The GKG backfill driver reads the `ok`
+behaviour (docs/adr/0002-gdelt-gkg-over-geo.md). The GKG backfill driver reads the `ok`
 windows to decide what still needs fetching.
 
 ## Daily Events cache
@@ -529,15 +545,16 @@ Parquet export, worker snapshot, or API representation.
   timestamps, and a 25-result per-provider limit. The UI offers only
   24-hour, 3-day, 7-day, and 30-day windows.
 - A `MediaHit` contains a public URL, bounded single-line display
-  title/caption, provider (`Gdelt`, `Bluesky`, or `Telegram`), publication
-  time, and public origin (outlet domain, Bluesky handle, or Telegram
+  title/caption, provider (`Gdelt` or `Telegram`), publication
+  time, and public origin (outlet domain or Telegram
   channel — carrying the channel's class when a classified catalog marks it
   non-neutral, e.g. `@somechannel · Partisan`). It is temporary display
   data, not source metadata for the map.
-- GDELT and Bluesky are queried only after the person presses Search. If a
-  Telegram session is configured, `source-telegram` supplies a third,
-  read-only allowlist leg. Its read-only session avoids a peer-cache writer
-  race with scheduled ingest.
+- GDELT is queried only after the person presses Search. If a Telegram
+  session is configured, `source-telegram` supplies a second, read-only
+  allowlist leg. Its read-only session avoids a peer-cache writer race with
+  scheduled ingest. `Provider` is never serialized or persisted, so removing
+  the former `Bluesky` variant changed no stored data.
 - Hits live only in desktop process memory until the next search replaces
   them or the app exits. They are never written to storage, an ingest log,
   Daily Events facts, a cache, or services/api.
@@ -548,7 +565,7 @@ not relax aggregate-before-storage behavior for Bluesky or Telegram ingest.
 
 ## Parquet session export (M4 handoff layout)
 
-`StorageHandle::export_parquet` (UI: "export parquet") writes a session as:
+`StorageHandle::export_parquet` (UI: "export data") writes a session as:
 
 ```
 session-<UTC stamp>/
@@ -561,6 +578,11 @@ Re-readable with `read_parquet('…/**/*.parquet', hive_partitioning=1)`
 (roundtrip-tested). This is the exact layout the M4 worker publishes —
 DuckDB is single-writer per file, so Parquet partitions, never a shared
 `.duckdb`, are the process boundary.
+
+`events/` includes unlocated rows (`location_precision = 'unlocated'`) with
+`h3_cell = 0`, `country_iso = ''`, and `lat`/`lon` of `0.0` that mean nothing.
+Filter them out before any spatial use, or they plot at (0, 0). The app and
+the API never draw or return them.
 
 **M4 versioned publish** (`StorageHandle::publish_snapshot`, used by
 `services/workers`) wraps this same export in an atomically-swapped snapshot:
@@ -586,7 +608,12 @@ var *name* plus a configured yes/no.
 The table is a schemaless `settings(key TEXT PRIMARY KEY, value TEXT)` with
 serde_json values, so adding a key needs no migration; a changed value *shape*
 gets a new `_v<n>` key instead, which is why the live-only rebuild reads
-`filters_live_v1` rather than the fixture-era `filters`. Current keys:
+`filters_live_v1` rather than the fixture-era `filters`. The file runs in WAL
+mode with `synchronous=NORMAL` (so `settings.sqlite-wal`/`-shm` sidecars may
+sit beside it while the app runs), because the desktop writes it from the UI
+thread. Filter changes are debounced: saved once a pointer button is released
+and at most every 500 ms, with a flush when the app is dropped at exit.
+Current keys:
 
 | Key | Value | Written by |
 |---|---|---|
@@ -612,6 +639,5 @@ gets one fetch in ahead of the toggle.
   deliberate `Country`-precision centroid records to exercise the precision
   rendering contract, and two deliberately malformed records (bad
   coordinates; missing shape) to exercise `ingest_log`.
-- `fixtures/regions_sample.geojson` — tiny region polygons for geo tests.
 - Synthetic outlets use reserved `.example` domains; nothing imitates a real
   publication.

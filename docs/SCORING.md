@@ -104,7 +104,10 @@ averages over non-empty buckets only (no records ⇒ no ratio).
 
 With a theme filter active, heatmap buckets are recomputed over only the
 matching events — including baselines — so a theme's spike reads "unusual
-for this theme here", not against the all-signal baseline. The inspector's
+for this theme here", not against the all-signal baseline. The storage actor
+keeps that full-history scoring per theme set until an ingest or purge
+changes the events table, so scrubbing and playback only trim it to the
+window. The inspector's
 score bars always describe the whole cell (scores are stored quantities).
 
 ## Validation

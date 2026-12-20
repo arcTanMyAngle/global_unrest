@@ -30,8 +30,9 @@ const BUNDLED: &[(&str, &str, &str)] = &[(
 
 /// Subjects worth showing a person. Fixtures exist in the table only to keep
 /// it exhaustive over `SourceId` (CLAUDE.md: "the desktop does not load
-/// them"), so listing them here would credit a source that never contributed
-/// a record on screen.
+/// them"), and ACLED is now a worker-only source the desktop never fetches,
+/// so listing either here would credit a source that never contributed a
+/// record on screen.
 ///
 /// Iterating a `const` array of `Copy` subjects allocates nothing per frame;
 /// keep it that way.
@@ -41,7 +42,9 @@ fn listed() -> impl Iterator<Item = (AttributionSubject, SourceAttribution)> {
         .filter(|s| {
             !matches!(
                 s,
-                AttributionSubject::Source(core_types::SourceId::Fixtures)
+                AttributionSubject::Source(
+                    core_types::SourceId::Fixtures | core_types::SourceId::Acled
+                )
             )
         })
         .map(|s| (s, attribution_for(s)))
@@ -54,9 +57,9 @@ fn leg(subject: AttributionSubject) -> &'static str {
     match subject {
         AttributionSubject::Source(_) => "scheduled source",
         AttributionSubject::GoogleGemini => "Daily Events (on request)",
-        AttributionSubject::MediaGdelt
-        | AttributionSubject::MediaBluesky
-        | AttributionSubject::MediaTelegram => "Media page (on request)",
+        AttributionSubject::MediaGdelt | AttributionSubject::MediaTelegram => {
+            "Media page (on request)"
+        }
     }
 }
 
@@ -114,9 +117,9 @@ pub fn show(app: &App, ui: &mut Ui) {
                 .small(),
             );
             for (subject, attr) in listed() {
-                // Borrows for every row but ACLED's, whose template has a
-                // date slot to fill; one small string while this window is
-                // open is the whole cost.
+                // Borrows for every row but one whose template has a date
+                // slot to fill; one small string while this window is open
+                // is the whole cost.
                 let Some(text) = attr.citation(accessed_on(app, subject)) else {
                     continue;
                 };
@@ -208,6 +211,9 @@ mod tests {
         let mandated: Vec<_> = AttributionSubject::ALL
             .into_iter()
             .filter(|s| attribution_for(*s).attribution_text.is_some())
+            // ACLED is a worker/API source only; the desktop never fetches
+            // it, so it has nothing to cite here.
+            .filter(|s| *s != AttributionSubject::Source(core_types::SourceId::Acled))
             .collect();
         assert!(
             !mandated.is_empty(),
@@ -224,11 +230,15 @@ mod tests {
     /// Fixtures are the only subject this screen may drop, and only because
     /// the desktop never loads them.
     #[test]
-    fn only_fixtures_are_omitted() {
-        assert_eq!(listed().count() + 1, AttributionSubject::ALL.len());
+    fn only_fixtures_and_acled_are_omitted() {
+        assert_eq!(listed().count() + 2, AttributionSubject::ALL.len());
         assert!(
             !listed().any(|(_, a)| a.display_name.contains("Fixtures")),
             "fixtures credited on a live-only desktop"
+        );
+        assert!(
+            !listed().any(|(_, a)| a.display_name.contains("ACLED")),
+            "ACLED credited on a desktop that no longer fetches it"
         );
     }
 

@@ -88,6 +88,32 @@ optimization for snapshot-backed clients rather than an API promise that a
 
 ## Endpoints
 
+### `GET /`
+
+A self-contained HTML dashboard (`src/dashboard.html`, compiled in with
+`include_str!`) for reading the snapshot from a phone browser on the same
+LAN. It is a list view, not a map. It calls `/health` and `/events` from the
+same origin, sending a separate `kinds=` request per family: Events
+(`conflict,protest,disruption,other`), Media attention (`news_attention`),
+Official alerts (`alert`), and Chatter (`chatter`). Families are never
+merged, and each volume is shown in its own unit. Because it reads
+`/events`, it inherits the city/exact precision filter and the ACLED
+exclusion. The page loads no external scripts, fonts, or CDNs.
+
+Tapping a row expands a detail panel built only from that row's fields:
+place (`admin1`, `country_iso`), time, themes, outlet domains, and the
+stored source `links` (video links flagged and listed first). It also offers
+outbound News (Google News), Videos (YouTube), Web, and Map links whose
+query is the row's headline, or place plus kind when there is none. These
+are plain links the person taps; neither the page nor the API runs a media
+search or contacts a third party on its own, and results there are other
+sites' content, not verified by this app.
+
+The route is registered outside the ETag layer, so the page carries
+`Cache-Control: no-cache` and no snapshot ETag.
+
+- `200` — `text/html; charset=utf-8`
+
 ### `GET /health`
 
 Readiness probe (used by the Compose healthcheck). Reads `LATEST` +
@@ -194,7 +220,14 @@ Query params:
 i64, "limit": i64, "rows": [...]}`, `rows` shaped as before
 (`{"id": u64, "lat": f64, "lon": f64, "kind": str, "family": str,
 "location_role": str, "precision": str, "confidence": f32, "ts_epoch_s":
-i64, "volume_count": u32, "headline": str | null}`). **`family` and
+i64, "volume_count": u32, "headline": str | null, "source": str,
+"country_iso": str, "admin1": str | null, "themes": [str], "links":
+[{"url": str, "video": bool}], "outlet_domains": [str]}`). `source` is the
+originating source id (attribution); `country_iso` is the record's ISO
+3166-1 alpha-3 country. `links` are the record's stored source URLs
+(metadata, never article bodies); `video` is
+`core_types::is_video_url`'s classification. `outlet_domains` lists the
+outlets that reported the row. **`family` and
 `volume_count` must be read together**: the volume is in that family's own
 unit (articles, records, alerts, posts) and is never comparable across
 families — see docs/SIGNAL_MODEL.md. `location_role` says what the

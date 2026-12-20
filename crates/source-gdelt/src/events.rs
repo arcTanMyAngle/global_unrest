@@ -102,6 +102,49 @@ pub fn window_start(url: &str) -> Result<i64, SourceError> {
     }
 }
 
+/// How many 15-minute windows before the one `lastupdate.txt` names the
+/// fetcher walks back when that file answers `404 Not Found`.
+///
+/// The main cause of such 404s — the website host's cached negative answer —
+/// is avoided by reading from [`crate::GCS_ORIGIN`]. This walk-back is the
+/// second line of defence: a named file that is genuinely late, or a 404
+/// served by the published URL when the origin is unavailable, still yields
+/// the newest window that *is* there instead of a failed cycle. Four windows
+/// (one hour, the website host's 404 cache lifetime) bounds the extra GETs
+/// per cycle; a longer outage still surfaces as an error.
+pub const MAX_PUBLISH_LAG_WINDOWS: usize = 4;
+
+/// The dump URLs to try, newest first: `listed` itself, then the same dump
+/// kind (same host, directory, and suffix) for each of the `lag` preceding
+/// 15-minute windows. Errors when `listed` carries no window timestamp, as
+/// [`window_start`] does.
+pub fn fallback_urls(listed: &str, lag: usize) -> Result<Vec<String>, SourceError> {
+    let start = window_start(listed)?;
+    // `window_start` proved the file name begins with a 14-digit stem.
+    let split = listed.rfind('/').map_or(0, |i| i + 1);
+    let (dir, file) = listed.split_at(split);
+    let suffix = &file[14..];
+    let mut out = Vec::with_capacity(lag + 1);
+    out.push(listed.to_owned());
+    for k in 1..=lag as i64 {
+        let ts = start - k * crate::DUMP_WINDOW_SECS;
+        let Some(dt) = DateTime::<Utc>::from_timestamp(ts, 0) else {
+            break;
+        };
+        out.push(format!("{dir}{}{suffix}", dt.format("%Y%m%d%H%M%S")));
+    }
+    Ok(out)
+}
+
+/// `url` with the first matching `prefixes` entry replaced by `origin`, or
+/// `None` when no prefix matches (the URL is then fetched as named).
+pub fn rebase_url(url: &str, prefixes: &[String], origin: &str) -> Option<String> {
+    prefixes
+        .iter()
+        .find_map(|p| url.strip_prefix(p.as_str()))
+        .map(|rest| format!("{origin}{rest}"))
+}
+
 /// Decompress a single-entry GDELT `.CSV.zip` to its CSV text. GDELT rows are
 /// mostly ASCII but can carry stray bytes in place names, so decode lossily
 /// rather than failing the whole dump on one bad byte.
@@ -471,6 +514,50 @@ mod tests {
 
         // No timestamp stem → the ledger refuses to key a window it cannot name.
         assert!(window_start("http://data.gdeltproject.org/gdeltv2/latest.zip").is_err());
+    }
+
+    #[test]
+    fn fallback_urls_walk_back_whole_windows_keeping_kind_and_host() {
+        let listed = "http://data.gdeltproject.org/gdeltv2/20261219000000.export.CSV.zip";
+        let urls = fallback_urls(listed, 2).unwrap();
+        assert_eq!(
+            urls,
+            vec![
+                listed.to_owned(),
+                // Crosses the day boundary correctly.
+                "http://data.gdeltproject.org/gdeltv2/20261218234500.export.CSV.zip".to_owned(),
+                "http://data.gdeltproject.org/gdeltv2/20261218233000.export.CSV.zip".to_owned(),
+            ]
+        );
+        let gkg = fallback_urls("http://127.0.0.1:9/g/20260819041500.gkg.csv.zip", 1).unwrap();
+        assert_eq!(gkg[1], "http://127.0.0.1:9/g/20260819040000.gkg.csv.zip");
+        assert_eq!(fallback_urls(listed, 0).unwrap(), vec![listed.to_owned()]);
+        assert!(fallback_urls("http://data.gdeltproject.org/gdeltv2/latest.zip", 2).is_err());
+    }
+
+    #[test]
+    fn rebase_url_maps_the_website_host_onto_the_bucket_origin() {
+        let prefixes: Vec<String> = crate::DUMP_PUBLISHED_PREFIXES.map(str::to_owned).to_vec();
+        for url in [
+            "http://data.gdeltproject.org/gdeltv2/20261219043000.export.CSV.zip",
+            "https://data.gdeltproject.org/gdeltv2/20261219043000.export.CSV.zip",
+        ] {
+            assert_eq!(
+                rebase_url(url, &prefixes, crate::GCS_ORIGIN).as_deref(),
+                Some(
+                    "https://storage.googleapis.com/data.gdeltproject.org/gdeltv2/\
+                     20261219043000.export.CSV.zip"
+                )
+            );
+        }
+        assert_eq!(
+            rebase_url(
+                "http://elsewhere.example/x.zip",
+                &prefixes,
+                crate::GCS_ORIGIN
+            ),
+            None
+        );
     }
 
     #[test]

@@ -11,14 +11,15 @@
 //! The worker never touches storage. It receives a query, returns hits, and
 //! the page holds them until the next search replaces them.
 //!
-//! # One search at a time, three providers at once
+//! # One search at a time, every provider at once
 //!
-//! The worker used to await GDELT, then Bluesky, then Telegram in a row, so
-//! the page showed nothing until the slowest of the three answered and a
-//! single stalled provider spent the whole search budget. The legs hit three
-//! unrelated hosts, so there was never a rate-limit argument for running them
-//! in sequence — the "one search at a time" rule is about *searches*, not
-//! about the legs within one.
+//! The worker used to await its legs in a row, so the page showed nothing
+//! until the slowest answered and a single stalled provider spent the whole
+//! search budget. The legs — GDELT, and Telegram when a session is configured
+//! — hit unrelated hosts, so there was never a rate-limit argument for running
+//! them in sequence — the "one search at a time" rule is about *searches*, not
+//! about the legs within one. (A keyless Bluesky leg used to be the third; it
+//! was removed once Bluesky closed keyless post search.)
 //!
 //! Each leg is now its own future under a [`FuturesUnordered`], and each
 //! finishing leg is published on its own. Two consequences are worth naming
@@ -80,10 +81,6 @@ mod api {
         pub async fn gdelt(&self, _: &MediaQuery) -> Result<Vec<MediaHit>, SourceError> {
             unreachable!("built without the media-live feature")
         }
-
-        pub async fn bluesky(&self, _: &MediaQuery) -> Result<Vec<MediaHit>, SourceError> {
-            unreachable!("built without the media-live feature")
-        }
     }
 }
 
@@ -126,6 +123,22 @@ mod telegram {
         pub async fn search_media(&self, _: &MediaQuery) -> Result<Vec<MediaHit>, SourceError> {
             unreachable!("built without the telegram-live feature")
         }
+    }
+}
+
+/// What the worker needs from the Telegram leg.
+///
+/// A trait only so the worker tests can stand a timed mock in for the real
+/// MTProto client: with the Bluesky leg gone, GDELT is the only HTTP leg, and
+/// the concurrency and per-leg-deadline behaviour needs a second leg to be
+/// observable at all.
+trait TelegramLeg {
+    async fn search(&self, query: &MediaQuery) -> Result<Vec<MediaHit>, core_types::SourceError>;
+}
+
+impl TelegramLeg for telegram::TelegramSource {
+    async fn search(&self, query: &MediaQuery) -> Result<Vec<MediaHit>, core_types::SourceError> {
+        self.search_media(query).await
     }
 }
 
@@ -452,7 +465,7 @@ pub fn spawn(wake: impl Fn() + Send + 'static) -> (mpsc::Receiver<MediaMsg>, Med
     let search = api::make();
     let available = search.is_some();
     // Absent when there's no Telegram login configured. That is not a reason
-    // to disable searching — the keyless legs carry it.
+    // to disable searching — the keyless GDELT leg carries it.
     let telegram = telegram::make();
 
     std::thread::Builder::new()
@@ -502,7 +515,7 @@ struct LegDone {
 
 /// A boxed leg.
 ///
-/// Boxed because the three legs are three different future types, and *local*
+/// Boxed because the legs are different future types, and *local*
 /// (no `Send` bound) because the worker runs on a current-thread runtime and
 /// the futures borrow the client. That is also why this is a
 /// [`FuturesUnordered`] rather than a `JoinSet`: it polls the futures in
@@ -534,9 +547,9 @@ enum Next {
     Shutdown,
 }
 
-async fn worker(
+async fn worker<T: TelegramLeg>(
     search: api::MediaSearch,
-    telegram: Option<telegram::TelegramSource>,
+    telegram: Option<T>,
     tx: mpsc::Sender<MediaMsg>,
     mut rx_ctl: tokio_mpsc::UnboundedReceiver<Ctl>,
     wake: impl Fn(),
@@ -578,9 +591,9 @@ async fn worker(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_search(
+async fn run_search<T: TelegramLeg>(
     search: &api::MediaSearch,
-    telegram: Option<&telegram::TelegramSource>,
+    telegram: Option<&T>,
     tx: &mpsc::Sender<MediaMsg>,
     rx_ctl: &mut tokio_mpsc::UnboundedReceiver<Ctl>,
     wake: &impl Fn(),
@@ -598,7 +611,7 @@ async fn run_search(
         true
     };
 
-    let mut waiting = vec![Provider::Gdelt, Provider::Bluesky];
+    let mut waiting = vec![Provider::Gdelt];
     if telegram.is_some() {
         waiting.push(Provider::Telegram);
     }
@@ -626,16 +639,11 @@ async fn run_search(
         deadlines.provider,
         search.gdelt(&query),
     ));
-    legs.push(leg(
-        Provider::Bluesky,
-        deadlines.provider,
-        search.bluesky(&query),
-    ));
     if let Some(telegram) = telegram {
         legs.push(leg(
             Provider::Telegram,
             deadlines.provider,
-            telegram.search_media(&query),
+            telegram.search(&query),
         ));
     }
 
@@ -751,7 +759,7 @@ mod tests {
         }
     }
 
-    /// A session mid-search, generation 7, waiting on both keyless legs.
+    /// A session mid-search, generation 7, waiting on both legs.
     fn session() -> MediaSession {
         let mut s = MediaSession::default();
         s.begin(7, "Paris");
@@ -759,7 +767,7 @@ mod tests {
             MediaMsg::Started {
                 generation: 7,
                 query: query(),
-                providers: vec![Provider::Gdelt, Provider::Bluesky],
+                providers: vec![Provider::Gdelt, Provider::Telegram],
             },
             "last 24h",
         );
@@ -814,8 +822,8 @@ mod tests {
         let applied = s.apply(
             MediaMsg::ProviderFinished {
                 generation: 7,
-                provider: Provider::Bluesky,
-                hits: vec![hit("https://youtu.be/b", Provider::Bluesky, 20)],
+                provider: Provider::Telegram,
+                hits: vec![hit("https://youtu.be/b", Provider::Telegram, 20)],
             },
             "last 24h",
         );
@@ -837,16 +845,13 @@ mod tests {
         s.apply(
             MediaMsg::ProviderFinished {
                 generation: 7,
-                provider: Provider::Bluesky,
-                hits: vec![hit("https://bsky.app/newer", Provider::Bluesky, 99)],
+                provider: Provider::Telegram,
+                hits: vec![hit("https://t.me/chan/99", Provider::Telegram, 99)],
             },
             "last 24h",
         );
         let urls: Vec<&str> = s.hits.iter().map(|h| h.url.as_str()).collect();
-        assert_eq!(
-            urls,
-            vec!["https://bsky.app/newer", "https://youtu.be/older"]
-        );
+        assert_eq!(urls, vec!["https://t.me/chan/99", "https://youtu.be/older"]);
         assert!(s.waiting.is_empty());
     }
 
@@ -868,11 +873,11 @@ mod tests {
         s.apply(
             MediaMsg::ProviderFinished {
                 generation: 7,
-                provider: Provider::Bluesky,
+                provider: Provider::Telegram,
                 hits: vec![
-                    hit("https://bsky.app/a", Provider::Bluesky, 90),
-                    hit("https://bsky.app/b", Provider::Bluesky, 80),
-                    hit("https://bsky.app/c", Provider::Bluesky, 70),
+                    hit("https://t.me/chan/90", Provider::Telegram, 90),
+                    hit("https://t.me/chan/80", Provider::Telegram, 80),
+                    hit("https://t.me/chan/70", Provider::Telegram, 70),
                 ],
             },
             "last 24h",
@@ -899,7 +904,7 @@ mod tests {
         s.apply(
             MediaMsg::ProviderFailed {
                 generation: 7,
-                provider: Provider::Bluesky,
+                provider: Provider::Telegram,
                 problem: "429 rate limited".into(),
             },
             "last 24h",
@@ -910,7 +915,7 @@ mod tests {
             1,
             "one leg failing must not discard the other"
         );
-        assert_eq!(s.problems, vec!["bluesky: 429 rate limited"]);
+        assert_eq!(s.problems, vec!["telegram: 429 rate limited"]);
         assert!(!s.searching);
         assert_eq!(s.status.as_deref(), Some("1 result for Paris · last 24h"));
     }
@@ -921,13 +926,13 @@ mod tests {
         s.apply(
             MediaMsg::StillWaiting {
                 generation: 7,
-                providers: vec![Provider::Bluesky],
+                providers: vec![Provider::Telegram],
             },
             "last 24h",
         );
         assert_eq!(
             s.status.as_deref(),
-            Some("still waiting on bluesky · last 24h")
+            Some("still waiting on telegram · last 24h")
         );
         assert!(s.searching);
     }
@@ -958,7 +963,7 @@ mod tests {
         s.apply(
             MediaMsg::ProviderFailed {
                 generation: 7,
-                provider: Provider::Bluesky,
+                provider: Provider::Telegram,
                 problem: "could not reach the provider".into(),
             },
             "last 24h",
@@ -977,7 +982,7 @@ mod tests {
         s.apply(
             MediaMsg::ProviderFailed {
                 generation: 7,
-                provider: Provider::Bluesky,
+                provider: Provider::Telegram,
                 problem: "429 rate limited".into(),
             },
             "last 24h",
@@ -985,13 +990,14 @@ mod tests {
         s.apply(MediaMsg::Finished { generation: 7 }, "last 24h");
         assert_eq!(
             s.status.as_deref(),
-            Some("no results for Paris — bluesky: 429 rate limited")
+            Some("no results for Paris — telegram: 429 rate limited")
         );
     }
 
-    /// The orchestration itself, against local mock servers. Gated on the
-    /// feature that supplies the real HTTP client: without it the legs are
-    /// `unreachable!()` stubs and there is nothing to schedule.
+    /// The orchestration itself, against a local mock GDELT server and a timed
+    /// stand-in for the Telegram leg. Gated on the feature that supplies the
+    /// real HTTP client: without it the GDELT leg is an `unreachable!()` stub
+    /// and there is nothing to schedule.
     #[cfg(feature = "media-live")]
     mod worker_tests {
         use super::*;
@@ -1063,8 +1069,21 @@ mod tests {
         /// A GDELT DOC reply carrying one video article.
         const GDELT_BODY: &str = r#"{"articles":[{"url":"https://www.youtube.com/watch?v=aaaaaaaaaaa","title":"Flood footage","domain":"youtube.com","seendate":"20260101T000000Z"}]}"#;
 
-        /// A Bluesky reply carrying one video post.
-        const BSKY_BODY: &str = r#"{"posts":[{"uri":"at://did:plc:zzz/app.bsky.feed.post/abc","cid":"c","author":{"handle":"someone.bsky.social"},"record":{"text":"clip","createdAt":"2026-01-01T00:00:00Z"},"embed":{"$type":"app.bsky.embed.video#view","playlist":"https://video.bsky.app/x/playlist.m3u8"}}]}"#;
+        /// The Telegram leg, answering with one uploaded-video post after a
+        /// fixed delay. A delay longer than any deadline under test is how
+        /// this leg "never answers". The real leg needs an MTProto session,
+        /// so the worker is generic over [`TelegramLeg`] for exactly this.
+        struct MockTelegram(Duration);
+
+        impl TelegramLeg for MockTelegram {
+            async fn search(
+                &self,
+                _: &MediaQuery,
+            ) -> Result<Vec<MediaHit>, core_types::SourceError> {
+                tokio::time::sleep(self.0).await;
+                Ok(vec![hit("https://t.me/chan/1", Provider::Telegram, 1)])
+            }
+        }
 
         /// Short deadlines so the timeout paths are testable in milliseconds
         /// rather than in the shipped 10/30/45 seconds.
@@ -1076,10 +1095,11 @@ mod tests {
             }
         }
 
-        /// Run one search to completion against two mock endpoints.
+        /// Run one search to completion against the mock GDELT endpoint and
+        /// the mock Telegram leg.
         fn run(
             gdelt: Duration,
-            bluesky: Duration,
+            telegram: Duration,
             deadlines: Deadlines,
         ) -> (Vec<MediaMsg>, Duration) {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1088,11 +1108,9 @@ mod tests {
                 .unwrap();
             runtime.block_on(async move {
                 let (gdelt_url, _) = serve(GDELT_BODY, gdelt).await;
-                let (bsky_url, _) = serve(BSKY_BODY, bluesky).await;
                 let search = media_search::MediaSearch::new()
                     .unwrap()
-                    .with_gdelt_endpoint(gdelt_url)
-                    .with_bluesky_endpoint(bsky_url);
+                    .with_gdelt_endpoint(gdelt_url);
                 let (tx, rx) = mpsc::channel();
                 let (tx_ctl, rx_ctl) = tokio_mpsc::unbounded_channel();
                 tx_ctl
@@ -1103,7 +1121,8 @@ mod tests {
                     .unwrap();
                 drop(tx_ctl);
                 let started = std::time::Instant::now();
-                worker(search, None, tx, rx_ctl, || {}, deadlines).await;
+                let telegram = Some(MockTelegram(telegram));
+                worker(search, telegram, tx, rx_ctl, || {}, deadlines).await;
                 (rx.into_iter().collect(), started.elapsed())
             })
         }
@@ -1140,7 +1159,7 @@ mod tests {
             );
             assert_eq!(
                 finished(&msgs),
-                vec![Provider::Gdelt, Provider::Bluesky],
+                vec![Provider::Gdelt, Provider::Telegram],
                 "results must be published in completion order: {msgs:?}"
             );
             let first = msgs
@@ -1163,7 +1182,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(failed, vec![&Provider::Bluesky], "{msgs:?}");
+            assert_eq!(failed, vec![&Provider::Telegram], "{msgs:?}");
             assert!(
                 msgs.iter().any(|m| matches!(
                     m,
@@ -1189,19 +1208,19 @@ mod tests {
                     _ => None,
                 })
                 .expect("a slow search must say what it is waiting for");
-            assert_eq!(waiting, vec![Provider::Gdelt, Provider::Bluesky]);
+            assert_eq!(waiting, vec![Provider::Gdelt, Provider::Telegram]);
             // It is a notice, not a verdict: both legs still complete.
             assert_eq!(finished(&msgs).len(), 2, "{msgs:?}");
         }
 
         #[test]
         fn every_search_ends_with_exactly_one_finished() {
-            for (g, b) in [
+            for (g, t) in [
                 (Duration::from_millis(10), Duration::from_millis(10)),
                 (Duration::from_millis(10), Duration::from_secs(30)),
                 (Duration::from_secs(30), Duration::from_secs(30)),
             ] {
-                let (msgs, _) = run(g, b, short());
+                let (msgs, _) = run(g, t, short());
                 assert_eq!(
                     msgs.iter()
                         .filter(|m| matches!(m, MediaMsg::Finished { .. }))
@@ -1231,7 +1250,11 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(failed, vec![Provider::Gdelt, Provider::Bluesky], "{msgs:?}");
+            assert_eq!(
+                failed,
+                vec![Provider::Gdelt, Provider::Telegram],
+                "{msgs:?}"
+            );
             assert!(
                 msgs.iter().any(|m| matches!(
                     m,
@@ -1249,11 +1272,10 @@ mod tests {
                 .unwrap();
             let msgs: Vec<MediaMsg> = runtime.block_on(async move {
                 let (gdelt_url, _) = serve(GDELT_BODY, Duration::from_millis(250)).await;
-                let (bsky_url, _) = serve(BSKY_BODY, Duration::from_millis(250)).await;
                 let search = media_search::MediaSearch::new()
                     .unwrap()
-                    .with_gdelt_endpoint(gdelt_url)
-                    .with_bluesky_endpoint(bsky_url);
+                    .with_gdelt_endpoint(gdelt_url);
+                let telegram = Some(MockTelegram(Duration::from_millis(250)));
                 let (tx, rx) = mpsc::channel();
                 let (tx_ctl, rx_ctl) = tokio_mpsc::unbounded_channel();
                 tx_ctl
@@ -1272,7 +1294,7 @@ mod tests {
                     });
                 });
                 drop(tx_ctl);
-                worker(search, None, tx, rx_ctl, || {}, Deadlines::DEFAULT).await;
+                worker(search, telegram, tx, rx_ctl, || {}, Deadlines::DEFAULT).await;
                 rx.into_iter().collect()
             });
 
@@ -1312,11 +1334,10 @@ mod tests {
                 .unwrap();
             let (msgs, requests): (Vec<MediaMsg>, usize) = runtime.block_on(async move {
                 let (gdelt_url, gdelt_requests) = serve(GDELT_BODY, Duration::from_millis(5)).await;
-                let (bsky_url, _) = serve(BSKY_BODY, Duration::from_millis(5)).await;
                 let search = media_search::MediaSearch::new()
                     .unwrap()
-                    .with_gdelt_endpoint(gdelt_url)
-                    .with_bluesky_endpoint(bsky_url);
+                    .with_gdelt_endpoint(gdelt_url);
+                let telegram = Some(MockTelegram(Duration::from_millis(5)));
                 let (tx, rx) = mpsc::channel();
                 let (tx_ctl, rx_ctl) = tokio_mpsc::unbounded_channel();
                 for generation in 1..=4 {
@@ -1328,7 +1349,7 @@ mod tests {
                         .unwrap();
                 }
                 drop(tx_ctl);
-                worker(search, None, tx, rx_ctl, || {}, Deadlines::DEFAULT).await;
+                worker(search, telegram, tx, rx_ctl, || {}, Deadlines::DEFAULT).await;
                 let msgs: Vec<MediaMsg> = rx.into_iter().collect();
                 let requests = gdelt_requests.load(Ordering::SeqCst);
                 (msgs, requests)
@@ -1352,11 +1373,10 @@ mod tests {
                 .unwrap();
             let (msgs, requests): (Vec<MediaMsg>, usize) = runtime.block_on(async move {
                 let (gdelt_url, gdelt_requests) = serve(GDELT_BODY, Duration::from_millis(5)).await;
-                let (bsky_url, _) = serve(BSKY_BODY, Duration::from_millis(5)).await;
                 let search = media_search::MediaSearch::new()
                     .unwrap()
-                    .with_gdelt_endpoint(gdelt_url)
-                    .with_bluesky_endpoint(bsky_url);
+                    .with_gdelt_endpoint(gdelt_url);
+                let telegram = Some(MockTelegram(Duration::from_millis(5)));
                 let (tx, rx) = mpsc::channel();
                 let (tx_ctl, rx_ctl) = tokio_mpsc::unbounded_channel();
                 let mut bad = query();
@@ -1368,7 +1388,7 @@ mod tests {
                     })
                     .unwrap();
                 drop(tx_ctl);
-                worker(search, None, tx, rx_ctl, || {}, Deadlines::DEFAULT).await;
+                worker(search, telegram, tx, rx_ctl, || {}, Deadlines::DEFAULT).await;
                 let msgs: Vec<MediaMsg> = rx.into_iter().collect();
                 let requests = gdelt_requests.load(Ordering::SeqCst);
                 (msgs, requests)

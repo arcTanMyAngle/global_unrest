@@ -4,12 +4,15 @@
 //!
 //! The fixture mirrors the real DOC 2.0 JSON shape (all synthetic; `.example`
 //! domains, `[synthetic]` titles). One record carries an unmapped
-//! `sourcecountry` to prove normalization fails **per record** rather than
-//! aborting the batch.
+//! `sourcecountry` ("Atlantis") to prove an unknown publisher country keeps
+//! the article — ungeocoded, with no point and no region — rather than
+//! discarding it (M9.1 A3). The test appends one genuinely malformed article
+//! (a non-string `sourcecountry`) to prove a bad record still fails **alone**
+//! rather than aborting the batch.
 
 use core_types::{
     EventKind, LocationPrecision, LocationRole, NormalizeError, RawRecord, SignalFamily, SourceId,
-    event_id,
+    UNLOCATED_H3_CELL, event_id,
 };
 use source_gdelt::doc;
 
@@ -20,9 +23,17 @@ fn sample_body() -> String {
 }
 
 #[test]
-fn doc_artlist_normalizes_with_per_record_failures() {
-    let articles = doc::articles(&sample_body()).unwrap();
+fn doc_artlist_normalizes_and_keeps_unknown_countries_unlocated() {
+    let mut articles = doc::articles(&sample_body()).unwrap();
     assert_eq!(articles.len(), 5, "fixture has five articles");
+
+    // One malformed record, placed mid-batch so the records after it prove
+    // normalization carried on: a copy of the first article with a
+    // `sourcecountry` of the wrong JSON type.
+    let mut malformed = articles[0].clone();
+    malformed["url"] = serde_json::json!("https://globalwire.example/a/malformed");
+    malformed["sourcecountry"] = serde_json::json!(42);
+    articles.insert(2, malformed);
 
     // Stamp a query theme onto every article, as the fetcher does, then
     // normalize each, partitioning successes from failures.
@@ -36,10 +47,12 @@ fn doc_artlist_normalizes_with_per_record_failures() {
         }
     }
 
-    // Four valid countries normalize; the "Atlantis" record fails, logged not
-    // dropped.
-    assert_eq!(events.len(), 4);
-    assert_eq!(failures.len(), 1);
+    // All five fixture articles normalize: an unknown publisher country is
+    // not a malformed record. (Before M9.1 A3 the "Atlantis" record failed
+    // here and the whole article was discarded.) The malformed one fails, on
+    // its own, with the field named.
+    assert_eq!(events.len(), 5);
+    assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(matches!(
         failures[0],
         NormalizeError::InvalidValue {
@@ -48,19 +61,44 @@ fn doc_artlist_normalizes_with_per_record_failures() {
         }
     ));
 
-    // Every event is a country-precision attention observation from GDELT.
+    // Every event is a GDELT attention observation, never a point.
     for e in &events {
         assert_eq!(e.source, SourceId::Gdelt);
         assert_eq!(e.family, SignalFamily::MediaAttention);
         assert_eq!(e.kind, EventKind::NewsAttention);
         // DOC resolves the *publisher's* country, not the story's place.
         assert_eq!(e.location_role, LocationRole::PublisherOrigin);
-        assert_eq!(e.location_precision, LocationPrecision::Country);
         assert!(!e.location_precision.renders_as_point());
         assert_eq!(e.themes, vec!["protest"]);
         assert_eq!(e.volume_count, 1);
         assert_eq!(e.urls.len(), 1);
     }
+
+    // The four mapped countries are country-precision; the fifth is
+    // unlocated: no coordinates, no country, no region cell.
+    let (located, unlocated): (Vec<_>, Vec<_>) = events
+        .iter()
+        .partition(|e| e.location_precision.is_located());
+    assert_eq!(located.len(), 4);
+    for e in &located {
+        assert_eq!(e.location_precision, LocationPrecision::Country);
+        assert_ne!(e.h3_cell, UNLOCATED_H3_CELL);
+    }
+    let [atlantis] = unlocated[..] else {
+        panic!(
+            "expected exactly one unlocated record, got {}",
+            unlocated.len()
+        );
+    };
+    assert_eq!(atlantis.location_precision, LocationPrecision::Unlocated);
+    assert_eq!(atlantis.h3_cell, UNLOCATED_H3_CELL);
+    assert_eq!((atlantis.lat, atlantis.lon), (0.0, 0.0));
+    assert_eq!(atlantis.country_iso, "");
+    assert_eq!(atlantis.outlet_domains, vec!["open-dispatch.example"]);
+    assert_eq!(
+        atlantis.headline.as_deref(),
+        Some("[synthetic] Report from an unmapped territory")
+    );
 
     // Spot-check the first record end to end.
     let paris = &events[0];
@@ -69,9 +107,10 @@ fn doc_artlist_normalizes_with_per_record_failures() {
     assert_eq!(paris.id, event_id(SourceId::Gdelt, &paris.source_event_id));
     assert_eq!(paris.outlet_domains, vec!["globalwire.example"]);
 
-    // ISO codes across the batch (order preserved).
+    // ISO codes across the batch (order preserved; the unlocated record has
+    // none).
     let isos: Vec<&str> = events.iter().map(|e| e.country_iso.as_str()).collect();
-    assert_eq!(isos, ["FRA", "KEN", "IDN", "USA"]);
+    assert_eq!(isos, ["FRA", "KEN", "IDN", "USA", ""]);
 }
 
 #[test]

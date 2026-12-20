@@ -1,0 +1,21 @@
+{{Current events header|year=2026|month=11|day=26}}
+<div class="current-events-content description">
+<!-- All news items below this line -->
+'''Armed conflicts and attacks'''
+*[[Myanmar civil war (2021–present)|Myanmar civil war]]
+**[[Sagaing offensive]]
+***A [[Tatmadaw|military]] airstrike on a village in [[Sagaing Region]] kills at least 20&nbsp;people. [https://www.irrawaddy.com/news/burma/a ''The Irrawaddy''] [https://www.bbc.com/news/b (BBC)]
+**The [[Arakan Army]] says it has captured a base in [[Rakhine State]]. [https://www.irrawaddy.com/news/burma/c ''The Irrawaddy'' {{small|in Burmese}}]
+*[[Yemeni civil war (2014–present)|Yemeni civil war]], [[Red Sea crisis]]
+**[[Houthis|Houthi]] forces shell positions near [[Hodeidah]], [[Yemen]]. [https://apnews.com/article/d (AP)]
+*[[Egypt–Sudan relations]]
+**Drones strike [[Port Sudan]], [[Sudan]], near the airport. [https://www.reuters.com/world/e (Reuters)]
+
+'''Business and economy'''
+*A carmaker reports a quarterly loss in [[Germany]]. [https://example.com/f (Example)]
+
+'''Disasters and accidents'''
+*A ferry capsizes off [[Mindoro]], [[Philippines]], killing 12. [https://www.rappler.com/g (Rappler)]
+<!-- All news items above this line -->
+</div>
+{{Current events footer}}

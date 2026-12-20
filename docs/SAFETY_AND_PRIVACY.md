@@ -29,7 +29,9 @@ claim, or establish that an area is safe.
    record is never drawn as though something happened there.
 5. **Credentials stay local.** Keys and sessions come from environment
    variables or local, gitignored files. They are never committed, logged, or
-   included in URLs.
+   included in URLs. Keys saved from Settings → Set up keys live in
+   `credentials.env` in the app's data directory, outside the repository, and
+   the screen shows only whether each is set.
 6. **Social chatter ingestion is aggregate-only.** Bluesky and Telegram
    normalize completed place/topic windows into counts before storage. The
    ingest path does not store or log post/message text, author identity,
@@ -53,9 +55,11 @@ is generated on startup, on a timer, or in the background.
 
 - Bounded daily aggregates: record counts, article counts, distinct-outlet
   counts, and country-level totals.
-- A bounded sample of permitted GDELT, NOAA, IODA, and UCDP metadata, such
+- A bounded sample of permitted GDELT, NOAA, IODA, UCDP, Wikipedia current
+  events, and city crime metadata, such
   as headlines/outlet domains or event source, label, kind, and severity.
-- Counts for ACLED when relevant, but never its row-level data.
+- Counts for ACLED when relevant (worker-ingested data only; the desktop
+  no longer ingests ACLED), but never its row-level data.
 
 Aggregate chatter does not leave the device through this path **at all**: the
 digest's fact queries select `family = 'media_attention'` for the attention
@@ -94,19 +98,19 @@ The exception is constrained as follows:
   or searches a place until the user clicks Search. There is no
   everywhere/everything query, and the UI offers only 24-hour, 3-day, 7-day,
   and 30-day windows with a 25-result per-provider cap.
-- **Public video only.** GDELT is queried for video-hosting results; Bluesky
-  public posts and configured Telegram public-channel posts must carry video.
-  Social results are visually marked as unverified public posts, not event
-  evidence. As of 2026-09-07 Bluesky requires a login for post search, so the
-  keyless Bluesky leg is unavailable and the page says so rather than
-  widening scope.
+- **Public video only.** GDELT is queried for video-hosting results;
+  configured Telegram public-channel posts must carry video. Social results
+  are visually marked as unverified public posts, not event evidence. The
+  Media page does not search Bluesky: its keyless post-search leg was removed
+  after Bluesky began requiring a login for `searchPosts` (2026-09-07), rather
+  than widening scope with a login.
 - **External fallback, not a provider.** The page may also show a labelled
   "search YouTube for this place" link that opens the OS browser. It performs
   no in-app retrieval, carries no result back into the app, and is not a
   widening of provider access.
 - **Minimal display fields.** A temporary hit may include its public URL, a
-  bounded one-line title/caption, timestamp, and public outlet, Bluesky
-  handle, or Telegram channel attribution. The Telegram lookup never reads or
+  bounded one-line title/caption, timestamp, and public outlet or Telegram
+  channel attribution. The Telegram lookup never reads or
   exposes a message sender.
 - **No persistence or reuse.** Hits are held in process memory only until the
   next search replaces them or the app exits. They are not written to DuckDB,
@@ -121,6 +125,32 @@ The exception is constrained as follows:
 Any widening of the query scope, result fields, provider access, retention, or
 playback mechanism requires a new privacy and terms review.
 
+## API phone dashboard
+
+The services API serves a read-only list page at `/`
+(`services/api/src/dashboard.html`) for a phone on the same home network.
+It is LAN-only by intent:
+
+- The API has no authentication. It listens on `LES_API_BIND`, which
+  defaults to `0.0.0.0:8080` (every interface; Docker Compose publishes
+  8080). Restrict inbound 8080 to a private network profile, or bind to a
+  specific address. Never port-forward it or expose it publicly.
+- `LES_API_ALLOW_ACLED` must stay off for anything beyond a private machine
+  (product rule 8). With it off, `/events`, and so the page, excludes ACLED
+  rows; `/buckets` and `/meta` cannot filter ACLED out, so a reachable
+  worker must not run with `acled-live`.
+- The page reads only `/health` and `/events`, one request per family, and
+  never merges families. `/events` returns only city/exact-precision rows.
+  A row's detail shows its place (`admin1`, `country_iso`), time, themes,
+  `outlet_domains`, and stored source `links` (metadata, never article
+  bodies).
+- It loads no external scripts, fonts, or CDNs and keeps only its family and
+  time-window choice in the phone's `localStorage`. Its News, Videos, Web,
+  and Map links go to Google News, YouTube, Google Search, and Google Maps
+  only when the person taps one; the query is the row's headline (or place
+  and kind; Web adds the date), and Map sends the row's coordinates. Neither the page nor the
+  API contacts a third party on its own, and results there are unverified.
+
 ## Source licensing and handling
 
 | Source | Handling rule |
@@ -128,9 +158,11 @@ playback mechanism requires a new privacy and terms review.
 | GDELT | Public/keyless data used with attribution. Ingest stores metadata, not article bodies; treat coverage as a biased proxy. The Media page may make an explicit, bounded GDELT video lookup and keeps the resulting link transient. |
 | ACLED | Requires authorized access. Do not store notes or redistribute raw ACLED data. Public worker/API deployments must not ingest or serve it. |
 | UCDP GED | Free personal access token (by email request; 5,000 requests/day), sent as the `x-ucdp-access-token` header and never logged. Openly licensed for research reuse with attribution to UCDP, Department of Peace and Conflict Research, Uppsala University — there is no ACLED-style redistribution restriction, so its rows are permitted into the Daily Events third-party request path (they carry no narrative text to begin with). |
+| Wikipedia current events | Keyless. Text is CC BY-SA 4.0 by Wikipedia contributors; every record links to its day's Portal:Current events page and the About screen carries the licence. The raw wikitext of one day page is requested at a time with a generic `live-earth-signals/<version>` User-Agent, per Wikimedia's robot policy. Kept: each item's one-line summary (bounded), its story names, and its cited URLs. No cited article is fetched; no editor or account data is requested. |
+| City crime | Keyless open city portals, each under its own licence: San Francisco (DataSF, PDDL 1.0), Seattle and Austin (public domain), Dallas (ODC-BY 1.0, attribution). Only server-side daily counts by broad group are requested — no incident rows, addresses, case numbers, or free text; the portal's category label is mapped to a group and discarded. Totals are placed at city hall as `ReportingJurisdiction`, never at an incident. The optional `SOCRATA_APP_TOKEN` is sent only as the `X-App-Token` header. Chicago and New York are held until their terms are confirmed. |
 | NOAA/NWS active alerts | US government public-domain alerts. US and territory coverage only; alerts without usable geometry do not get guessed coordinates. |
 | IODA | Keyless outage events from Georgia Tech's Internet Intelligence Research Lab. Country precision only; use as aggregate network signal, never person-level data. |
-| Bluesky Jetstream | The ingest stream is processed only into aggregate chatter windows. The Media page may explicitly show a public video post's bounded label, URL, and visible handle transiently; it does not feed those fields back into ingest or storage. Bluesky now requires login for post search, so the keyless Media leg is currently unavailable. |
+| Bluesky Jetstream | The ingest stream is processed only into aggregate chatter windows. The Media page does not search Bluesky; its former keyless post-search leg was removed after Bluesky closed `searchPosts` to keyless callers. A `bsky.app` link reached through another provider opens in the browser, never an in-app embed. |
 | Telegram public channels | A dedicated account reads only the curated public-channel allowlist using a local MTProto session. Ingest aggregates before storage, keyed by channel class so classes are never summed together; a class describes a *channel's* provenance and never a person, and defaults to `unspecified` rather than claiming one. The explicit Media lookup uses the same allowlist and a read-only session, returning only temporary public video links, bounded labels, and channel attribution. When `LES_TELEGRAM_CHANNEL_CATALOG` names a classified channel catalog (M10), the same rules hold entry-for-entry: class and region are mandatory provenance, a catalog without them fails to load rather than defaulting, a catalog `region` is never a post's geolocation, non-neutral classes roll up into their own claims lane, and a non-neutral channel's class is shown in the Media attribution. |
 | Published video embeds | Use provider-published embeds or direct public media files only. Do not resolve a watch page into an underlying stream. |
 | Natural Earth | Public-domain basemap and gazetteer data, attributed in the application and README. |
@@ -148,6 +180,10 @@ playback mechanism requires a new privacy and terms review.
   also supply only country/admin precision.
 - **Taxonomy mismatch:** event kinds and severities are source-specific
   normalizations, not a universal taxonomy.
+- **Police-recorded crime:** these are crimes reported to and recorded by
+  police, shaped by reporting rates, enforcement priorities, and each city's
+  own category scheme. Compare a city with its own past, not cities with each
+  other; the counts are kept out of unrest scoring for that reason.
 - **Aggregate chatter matching:** place/topic keyword matching can miss or
   misclassify posts. It is media-attention data, not a claim about a person's
   location or a discrete event. Coverage is uneven by language: most of the
@@ -209,6 +245,40 @@ ask:
    contributor has?
 
 If any answer is yes, redesign the feature or do not ship it.
+
+## City crime review record
+
+The city crime source was reviewed against the checklist above before it
+shipped:
+
+1. No. It requests only city-wide daily counts; no incident, address,
+   victim, suspect, or case data is downloaded.
+2. No. Each total is placed at city hall as a reporting jurisdiction with
+   city precision, and only days at least three days old are fetched.
+3. No. Crime is its own kind (`crime`), excluded from unrest and spike
+   scoring and from the events heat measure, with its own filter and glyph.
+4. No. Category text is discarded after grouping; only counts and the
+   source licence attribution are stored. The app token stays in a header.
+5. No. It is a scheduled aggregate source and does not touch the Media page.
+6. No. There is no contributor-level data in the request or the result.
+
+## Wikipedia current events review record
+
+The Wikipedia current events source was reviewed against the checklist
+above before it shipped:
+
+1. No. It reads one public, editor-curated summary page per day; no editor,
+   account, or contributor data is requested or stored.
+2. No. Each item resolves to one country and shades it; nothing is drawn
+   as a point, and an item whose country is ambiguous is dropped.
+3. No. Items are recorded events from an encyclopedia's summary of cited
+   reporting, labelled as such in the attribution and the Daily Events
+   prompt; they are not media attention or official alerts.
+4. No. Only the bounded one-line summary, story names, and cited URLs are
+   stored, not article bodies; the CC BY-SA 4.0 attribution travels with them.
+5. No. It is a scheduled source and does not touch the Media page.
+6. No. Item text can name people in the news; the Daily Events prompt's
+   rule against naming individuals still binds.
 
 ## Daily Events review record
 

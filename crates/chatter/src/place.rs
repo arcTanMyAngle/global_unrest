@@ -416,6 +416,78 @@ impl PlaceMatcher {
         }
     }
 
+    /// Countries only: Natural Earth names plus [`COUNTRY_ALIASES`], with no
+    /// cities, no demonyms, and no unsegmented-script tokens.
+    ///
+    /// For edited prose such as Wikipedia's Current events items, where a
+    /// demonym is usually about an actor rather than a place ("Russian
+    /// strikes on Kyiv" is not about Russia's territory) and a city name with
+    /// no coordinate from the source would only ever resolve to a country
+    /// anyway. [`AMBIGUOUS_TOKENS`] are dropped here too.
+    pub fn countries_only(countries: &CountryIndex) -> Self {
+        let mut places: Vec<Place> = Vec::new();
+        let mut by_token: HashMap<Vec<String>, usize> = HashMap::new();
+        let mut max_words = 1usize;
+        for (info, (lon, lat)) in countries.iter_with_centroid() {
+            let idx = places.len();
+            places.push(Place {
+                name: info.name.clone(),
+                country_iso: info.iso_a3.clone(),
+                lat,
+                lon,
+                precision: LocationPrecision::Country,
+            });
+            let aliases = COUNTRY_ALIASES
+                .iter()
+                .filter(|(_, iso)| *iso == info.iso_a3)
+                .map(|(alias, _)| *alias);
+            for token in std::iter::once(info.name.as_str()).chain(aliases) {
+                let words = crate::tokenize(token);
+                if words.is_empty() {
+                    continue;
+                }
+                max_words = max_words.max(words.len());
+                by_token.insert(words, idx);
+            }
+        }
+        for token in AMBIGUOUS_TOKENS {
+            by_token.remove(&crate::tokenize(token));
+        }
+        Self {
+            places,
+            by_token,
+            scripts: crate::script::ScriptMatcher::new(),
+            max_words,
+        }
+    }
+
+    /// Every distinct place named in `words`, in order of first mention,
+    /// using the same longest-window-first scan as [`PlaceMatcher::find`].
+    /// A matched window is consumed, so "south sudan" never also yields
+    /// "sudan".
+    pub fn find_all(&self, words: &[String]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        while start < words.len() {
+            let longest = self.max_words.min(words.len() - start);
+            let hit = (1..=longest).rev().find_map(|len| {
+                self.by_token
+                    .get(&words[start..start + len])
+                    .map(|i| (*i, len))
+            });
+            match hit {
+                Some((idx, len)) => {
+                    if !out.contains(&idx) {
+                        out.push(idx);
+                    }
+                    start += len;
+                }
+                None => start += 1,
+            }
+        }
+        out
+    }
+
     pub fn len(&self) -> usize {
         self.by_token.len()
     }
@@ -448,6 +520,25 @@ impl PlaceMatcher {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn countries_only_skips_demonyms_and_consumes_long_names() {
+        let countries = geo_utils::CountryIndex::from_geojson_str(crate::NE_COUNTRIES).unwrap();
+        let m = PlaceMatcher::countries_only(&countries);
+        let isos = |text: &str| -> Vec<String> {
+            m.find_all(&crate::tokenize(text))
+                .into_iter()
+                .map(|i| m.place(i).country_iso.clone())
+                .collect()
+        };
+        assert_eq!(isos("Russian invasion of Ukraine"), ["UKR"]);
+        assert_eq!(
+            isos("Clashes in South Sudan and Sudan, then Sudan again"),
+            ["SSD", "SDN"]
+        );
+        assert_eq!(isos("Fighting in Sagaing Region, Burma"), ["MMR"]);
+        assert!(isos("Jordan Smith visits Paris").is_empty());
+    }
+
     use super::*;
     use std::collections::HashSet;
     use std::sync::OnceLock;

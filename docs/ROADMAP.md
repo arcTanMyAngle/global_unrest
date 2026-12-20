@@ -1,556 +1,196 @@
 # Roadmap
 
-This is the current forward-looking roadmap and the milestone record. Use the
+This is the plan to finish the project and the milestone record. Use the
 README and [DEVELOPMENT.md](DEVELOPMENT.md) for current behavior and commands,
 [CHANGELOG.md](../CHANGELOG.md) and `git log` for what changed when, and
 [ENGINEERING_NOTES.md](ENGINEERING_NOTES.md) for build and source landmines.
+
+**Versioning.** Releases were milestone-tied (`0.<milestone>.0`). The finish
+line below is released as **v1.0.0**, the first tag ever pushed; work after it
+is optional and versioned normally.
 
 ## Shipped
 
 | Area | Status |
 |---|---|
-| M0 | Complete: workspace scaffold, CI, licensing, Natural Earth data, 35-day fixture generator, tracing, config directories. |
-| M1 | Complete: fully offline fixture pipeline — normalize, DuckDB, map, heatmap, precision-aware markers, time slider, inspector, headless E2E, perf smoke. |
-| M2 | Complete: transparent scoring components, baselines, spike detection, confidence badges, topic filters, Parquet export, golden tests, benches. |
-| M3 | Complete: live GDELT DOC JSON and Events CSV-zip ingestion, rate limiting and backoff, dedup, retention, online toggle and graceful degradation. |
-| M4 | Complete: worker-owned DuckDB, immutable Parquet snapshots, read-only API, Docker Compose. |
-| M5 | Complete: authorized ACLED (OAuth) and keyless NOAA/NWS layers. |
-| M6 | Complete: CI depth, release workflow, cargo-deny, Dependabot, changelog, contributor guidance. |
-| M7 | Complete: API hardening, conditional GET, pagination, OpenAPI, metrics, health staleness, integration fixtures, full feature verification. |
-| V1–V3 | Complete: timeline and anomaly reading, analytical views, layer identity, orientation, and reading guidance. |
-| IODA, Bluesky, Telegram | Complete: country-precision outages and two aggregate-only chatter sources, pulled forward from M8. |
-| Daily Events | Complete: opt-in, locally cached, Google Gemini-written day digests with the safety boundary reviewed and enforced. |
-| Media research and playback | Complete: user-directed, transient public-video lookup with an honest browser fallback and a Windows published-embed player. |
-| M8 | Complete: source-attribution table, Settings and About UI, criterion benches in CI, an ingest-tick profiling pass, and chatter segmentation for unsegmented scripts. The slippy-tile basemap has shipped Phase 1 (compositing, scrim, layer order) and Phase 2 (live GIBS fetch, session-only); Phase 3 (disk cache + Settings) and Phase 4 (Web-Mercator warp, on demand) remain — see [BASEMAP.md](BASEMAP.md). |
+| M0–M7 | Scaffold, offline fixture pipeline, transparent scoring, live GDELT, worker/API/Compose services, ACLED + NOAA, CI/release/cargo-deny, API hardening. |
+| V1–V3 | Timeline and anomaly reading, analytical views, layer identity, orientation, reading guidance. |
+| Sources | IODA, Bluesky and Telegram aggregate chatter, UCDP GED, Wikipedia Portal:Current events, city crime counts (SF, Seattle, Austin, Dallas). ACLED is worker/API-only. |
+| Daily Events, Media | Opt-in Gemini day digests; transient, user-directed public-video lookup with a Windows published-embed player. |
+| M8 | Source attribution, Settings/About, CI benches, ingest-tick profiling (quiet tick 397 ms → 8 ms), chatter segmentation for unsegmented scripts, basemap Phases 1–2 ([BASEMAP.md](BASEMAP.md)). |
+| M9, M9.1 A4 | The signal-family contract (below) and the GDELT coverage ledger with a bounded GKG backfill. |
+| UI polish | In-app key setup, plain-language map controls, Natural Earth label anchors, left sidebar, visible Media failures, on-map source popup. |
 
-The original approved M0–M5 plan and its acceptance criteria are preserved in
-version control; their substance is the table above plus the implementation
-docs. Design rationale that outlived the plan document lives in
-[ARCHITECTURE.md](ARCHITECTURE.md), [DATA_MODEL.md](DATA_MODEL.md),
-[SCORING.md](SCORING.md), and [VISUALIZATION.md](VISUALIZATION.md).
+### M9: Truth — the signal contract
 
-### M7 service hardening
+Closed. Media attention, discrete events, official alerts, and aggregate
+chatter are separate families with their own units, location roles, and
+scoring membership — see [SIGNAL_MODEL.md](SIGNAL_MODEL.md) before touching
+any of them. GDELT uses GKG 2.1, not GEO 2.0, which is a dead endpoint
+([ADR-0002](adr/0002-gdelt-gkg-over-geo.md)). No window-level DOC/GKG
+pseudo-join ships; there is no shared record key.
 
-The API has request tracing, a timeout, concurrency cap, per-IP rate limit,
-GET-only CORS, gzip compression, and graceful shutdown. Snapshot versions are
-ETags; events are paginated; OpenAPI is available at /openapi.json; Prometheus
-metrics are available at /metrics; and /health reports snapshot age and
-staleness rather than turning an old snapshot into an ambiguous readiness
-failure.
+## Finish line (v1.0.0)
 
-Public deployments must not serve ACLED-derived data. The API excludes
-ACLED-sourced event rows by default, but aggregates cannot be safely
-subtracted at the API layer. A publicly reachable worker must therefore not
-ingest ACLED in the first place.
+Ordered; each phase ends at a green, committable checkpoint. Model routing
+follows [.claude/MODEL_ROUTING.md](../.claude/MODEL_ROUTING.md). Every
+code-changing step ends with `scripts/gates.ps1 -Matrix` exiting 0.
 
-### Daily Events
+Helper scripts (all `powershell -ExecutionPolicy Bypass -File scripts/<name>.ps1`):
+`status` one-screen state · `gates` quality gates with a compact table ·
+`cleanup` merged worktrees/branches (`-Remote` for dead Dependabot branches) ·
+`setup-signing` SSH commit signing · `release` version bump, CHANGELOG close,
+signed commit and tag (never pushes).
 
-Daily Events is deliberately an interpretation layer, not a new signal source.
-For a selected UTC day, the user explicitly requests a model-written digest;
-the UI keeps media attention and event data in separate labelled sections with
-their source record counts. The digest is cached locally and can be
-regenerated by an explicit action.
+### Phase 0 — land the working tree (you)
 
-The Google Gemini request is bounded. ACLED and Bluesky/Telegram row-level data
-are withheld; the output schema cannot contain a blended summary field. See
-[SAFETY_AND_PRIVACY.md](SAFETY_AND_PRIVACY.md) for the complete processing
-boundary and review record.
+The M10 work is uncommitted (about 50 modified files plus new crates). As of
+2026-12-15, all 14 gate steps pass after `cargo fmt` and a `serde_json`
+1.0.157 bump (RUSTSEC-2026-0649/0650/0659) and lockfile bumps for two crates yanked upstream.
 
-### Media research and playback
+1. Optional: `setup-signing -Register` for SSH commit signing. The `main`
+   ruleset (checked 2026-12-19) blocks deletion and force-pushes and runs a
+   code-quality check; it does not require signed commits. Pushing uses HTTPS
+   through `gh`.
+2. Commit the tree (signed). Then push `main`.
+3. Watch the first CI run. The last three `main` runs failed on cargo-deny
+   (now fixed) and ten feature-matrix legs whose logs had expired. If a leg
+   still fails, fix it before going further (**Opus**: feature wiring).
 
-The Media page is intentionally a research action, not a new signal source.
-It runs only after a person chooses a place and bounded time window, returns
-temporary public-video results, and never writes them into map ingestion,
-DuckDB, snapshots, services, cache, or Daily Events. Public social posts are
-labelled unverified. The Windows player uses only provider-published embeds;
-unsupported links and other platforms retain the browser fallback.
+### Phase 1 — repository hygiene (Sonnet, ~30 min)
 
-### M8: platform and source polish
+- `cleanup -Remote`: deletes three Dependabot branches whose PRs are closed.
+- Open Dependabot PRs: close **#17** (zip 9 already landed on `main`); merge
+  **#14** once the tree lands — the eframe/egui 0.36.2 bump is redone locally
+  as a lockfile-only change (wgpu stays on 30; desktop builds, links, and
+  tests pass), and the Phase 3 live run covers it at runtime; merge **#9** (checkout v7) and **#8** (release actions) only if they
+  keep the SHA pins in `release.yml`; rebase **#19** (15-crate group) and
+  merge it when CI is green.
+- Done when `status` shows no open PRs, or only PRs you parked on purpose.
 
-Four of the five scoped items are complete. `core-types` carries an
-exhaustive `SourceAttribution` table, consumed by a Settings screen (per-source
-compiled/configured/enabled state, cadence, last fetch, next poll, and a
-per-source on/off switch) and an About screen (verbatim mandated citations,
-licence, version). `analytics`' criterion benches run in CI as a
-compile-and-smoke gate. A profiling pass found the retention ceiling was
-ingest-tick query time, not memory, frame time, or disk, and fixed it by
-bounding rescoring to the buckets an ingest tick can have changed — measured
-at 10x retention, a quiet tick 397 ms → 8 ms (see
-[ENGINEERING_NOTES.md](ENGINEERING_NOTES.md#profiling-the-store-and-what-the-retention-ceiling-actually-was)
-for the full phase breakdown). Two costs were measured and deliberately left
-open rather than fixed: theme-filtered `query_buckets` still reads the whole
-events table (1.4 s at 1M events, since the cheap fix would silently change
-spike cold-start semantics for young themes), and the 28-day baseline window
-is the remaining per-tick floor (~4 s/tick at 100k events/day), fixable only
-by seeding the baseline index from `region_buckets` instead of raw events, an
-`analytics` API change rather than a storage one. Aggregate chatter now
-segments unsegmented scripts — Burmese, Thai, Lao, Khmer, Japanese, Chinese — via
-script-run substring matching rather than the keyword-list approach that
-cannot work in those scripts (see the correction in
-[ENGINEERING_NOTES.md](ENGINEERING_NOTES.md#correction-to-the-chatter-backlog-burmese-topic-tokens-will-not-work)).
+### Phase 2 — last correctness items (Opus)
 
-The fifth item, the slippy-tile basemap, has **shipped its first two phases**:
-the deferred policy questions are settled in [BASEMAP.md](BASEMAP.md)
-(equirectangular projection kept, NASA GIBS EPSG:4326 tiles composited over
-the existing vector basemap so a missing tile degrades to today's map, a
-bounded cache outside the DuckDB store, and a toggle off by default). Phase 1
-(compositing, scrim, layer order) and Phase 2 (live GIBS fetch, session-only,
-behind `tiles-live`) are done. Phase 3 (the disk cache and Settings surface)
-and Phase 4 (the Web-Mercator warp, only on demand) are the remaining,
-independently-shippable steps.
+- **F1 — done.** Media's dead Bluesky leg was removed; the page searches GDELT and, when configured, Telegram.
+- **F2 — done.** An unrecognised DOC `sourcecountry` now keeps the article at `LocationPrecision::Unlocated` (no point, no region) instead of discarding it.
+- **F3 — done.** The GDELT Events/GKG "404 Not Found" cycles (22 of 29 in one live run) are fixed: dumps come from `storage.googleapis.com`, past the edge's cached 404s, with a bounded step-back (ENGINEERING_NOTES).
+- **F4 — done.** Wikipedia items are placed by a scored, tie-refusing country resolver instead of first-country-named.
+- **F5 — done.** DOC yield and diagnosability: the connect timeout (which
+  includes TLS) is 20 s, past DOC's measured 9-10 s handshake, and the status
+  line keeps the error's cause chain. A shared in-app limiter was ruled out:
+  there is one DOC call per cycle, and DOC sheds load server-side. GDELT's
+  "54 of ~500 rows" is correct: only CAMEO root 14-20 rows with a geocode
+  are kept (502 rows, 56 CAMEO, 54 geocoded in the measured dump).
+- **Open (post-1.0 is fine):** the dump stamped `T` is uploaded about 12
+  minutes *before* `T`, so the coverage ledger's `[T, T+15m)` window may
+  really describe `[T-15m, T)`. It does not change record counts, but the GKG
+  backfill reads the ledger. Check `DATEADDED` against upload time before
+  shifting it.
 
-Deliberately never scoped into M8, and still gated rather than started:
-optional moving-layer design work such as CelesTrak satellites, pending a
-thinning, precision, and disclosure design that does not exist yet; and AIS or
-other high-volume streams, pending a dedicated volume, privacy, and licensing
-design.
+### Phase 3 — live confirmation runs (Sonnet, wall-clock only)
 
-## Open operational items
+Run the desktop with `RUST_LOG=info` and check the logs. Mock suites cover
+wire shapes, not real replies.
 
-Engineering is ahead of release and repository operations. These are the
-tracked gaps, none of which block development:
+- Wikipedia current events on a busy news day: country resolution rate. An
+  offline 41-day replay (560 items) places 541 (96.6%); the rest are
+  deliberate ties, unmappable places, or no country named. Confirm live.
+- Cadences: **covered** by fake-clock tests in the desktop `ingest.rs`
+  (crime at start and every 12 h, backoff, no starvation), so no 12-hour
+  run is needed. A short live smoke suffices: every source but Bluesky polls
+  at start, and GDELT Events/GKG cycles log no 404.
+- UCDP end to end: **blocked until you request a token** (email to the
+  maintainer). Ship without it if needed; the source stays off without
+  `UCDP_ACCESS_TOKEN`.
 
-- **No release has ever been cut**, but the blockers are now cleared. There
-  are no tags locally or on the remote, GitHub has no releases, and
-  `release.yml` has zero runs. The workflow defects that previously blocked a
-  first tag are fixed: a `validate-tag` job rejects a non-semver `v*` tag and
-  checks it against `workspace.package.version`, a matching `## [x.y.z]`
-  CHANGELOG heading, and ancestry from `main` before anything else runs; the
-  release body references the real (unprefixed) image tags instead of a
-  `v`-prefixed string Docker metadata never produces; the CHANGELOG link
-  points at the tagged ref instead of moving `main`; third-party actions are
-  SHA-pinned with a version comment; the workflow has a top-level read-only
-  `permissions: contents: read` with jobs escalating only what they need;
-  `ghcr-images` now `needs: [validate-tag, desktop-binaries]` so GHCR
-  publishing waits on every desktop artifact passing; and desktop archives
-  ship a `.sha256` checksum plus a build provenance attestation
-  (`actions/attest-build-provenance`), with `provenance: true` on the GHCR
-  image builds. **The workspace version is now 0.8.0** and CHANGELOG.md has
-  matching `## [0.7.0]` and `## [0.8.0]` headings from the M7 and M8
-  close-outs, so `validate-tag` has something to match against either. What's
-  still a manual step: no tag has ever been pushed, for either milestone.
-  Branch protection has since landed and brought a signing prerequisite with
-  it — see the next item.
-- **`main` branch protection is configured, including required signed
-  commits**; `.github/CODEOWNERS` is in place. **Local signing is not set up
-  yet**, which is now a blocker rather than a note: `commit.gpgsign` and
-  `user.signingkey` are both unset, `gpg.format` is unset, and the tip commit
-  verifies as `N` (unsigned). Every commit already on `main` is unsigned, so
-  the protection rule only applies going forward — but the next push will be
-  rejected until a signing key is configured. SSH signing is the least
-  ceremony here (`gpg.format = ssh`, `user.signingkey` pointing at a public
-  key also registered on GitHub as a *signing* key, `commit.gpgsign = true`);
-  GPG works equally well if a key already exists.
-- **The stale Dependabot PRs are closed** (done manually on GitHub). The
-  grouping that produced them has been split (`.github/dependabot.yml`):
-  Cargo updates now land as `egui-stack`, `archive`, `benchmarks`, and a
-  `cargo-dependencies` catch-all, and Actions updates as `release-actions`
-  and `ci-actions`. Every part of the old cargo PR — eframe/egui 0.35 → 0.36
-  with wgpu 29 → 30, zip 6 → 8, and criterion 0.7 → 0.8 — had already landed
-  on `main`, and the Actions PR would have reverted the `release.yml` SHA
-  pins. The next scheduled run regenerates anything genuinely outstanding
-  against the new groups.
-- **`compose-smoke` has never run on the development machine** (no local
-  Docker CLI). It is covered by CI.
-- **`source-telegram`'s orchestration is covered; its grammers glue is not.**
-  This was the "no mock-server suite" gap and it is closed — see below for
-  what that means and what stays uncovered.
+### Phase 4 — release (you)
 
-### The `source-telegram` coverage gap: closed, and what remains
+`release -Version 1.0.0 -Title "..."`, then push `main` and the tag. Done
+when `release.yml` passes all three stages (validate-tag, desktop-binaries,
+ghcr-images) and a GitHub release exists.
 
-What was untested was never the protocol, it was the orchestration around it.
-That now lives behind a `ChannelReader` seam in ungated `lib.rs`
-(`ChannelOrchestrator` and `search_all`), driven by a fake in
-`crates/source-telegram/tests/orchestration.rs` — eleven tests that run under
-a plain `cargo test -p source-telegram`, no features and no session. Covered:
-the first-sweep-vs-incremental `offset_id`/`reverse`/`limit` wiring, the
-high-water mark advancing to the newest id and never regressing, per-channel
-error swallowing (one dead channel does not degrade the rest, and messages
-seen before a mid-sweep failure stay counted), `fetch` draining only completed
-chatter windows, the second video check that drops server-filter false
-positives, media hits merging and truncating to the query limit,
-every-channel-failed as an error against a partial failure that still returns
-survivors, and a boundary test asserting no raw message text reaches a rollup.
+## After 1.0 (optional)
 
-**Still uncovered: the thin grammers glue in `live.rs`** — resolve, iterate,
-map — plus real MTProto itself. Only a live run exercises those, which is how
-this source has been verified all along. `cargo check -p source-telegram
---features live` is what catches a type error there; it is worth running on
-any change to that module.
+None of this is required to call the project finished. Each item is
+independently shippable.
 
-Why a seam and not a mock MTProto server: a mock was feasible — the enabling
-facts are recorded in
-[ENGINEERING_NOTES.md](ENGINEERING_NOTES.md#scoping-an-mtproto-mock-for-source-telegram),
-the decisive one being that seeding a session's `DcOption.auth_key` skips the
-DH handshake — but it meant ~600–900 lines of server-side MTProto crypto,
-framing, and a request router, against 146 for Bluesky's suite, most of it
-testing grammers rather than this project and all of it re-derivable against
-us on a `grammers-*` bump. The seam buys the coverage that matters at a
-fraction of that, and leaves untested only the part a mock would be least
-honest about, since it would assert against our own idea of Telegram's
-replies. The trade-off is accepted rather than hidden: the seam touched
-production code, and the "every source has a mock suite" symmetry is knowingly
-given up. Option A's enabling facts stay recorded so the decision can be
-revisited without re-deriving them.
+- **Performance** (Opus). Theme-filtered `query_buckets` is memoized in the
+  storage actor per theme set and data generation, so window changes only
+  trim it; the first query per theme set or per ingest still scores the
+  theme's full history (rows pre-filtered in SQL), which keeps spike
+  cold-start for young themes. The 28-day baseline is the per-tick floor (~4 s at 100k
+  events/day); fixing it means seeding from `region_buckets`, an `analytics`
+  API change. Both must tolerate out-of-order backfill (SIGNAL_MODEL.md).
+  Storage `do_ingest` reads every stored event id per batch, and a restart
+  re-polls every source at once (UCDP 120 d, crime 30 d lookbacks); start
+  those two from their last success if restart loops become common.
+- **Basemap Phase 3**: a bounded GIBS disk cache plus a Settings surface
+  ([BASEMAP.md](BASEMAP.md)).
+- **Crime cities**: add Chicago and New York once their data licences are
+  confirmed. Los Angeles retired its dataset; add it only if a replacement
+  appears.
+- **Telegram pack contents** (resistance/militia, junta, Thai deep south,
+  narco). The catalog schema already exists. Each handle needs its terms and
+  live status verified before it lands.
+- **`source-feeds`**: a generic RSS/Atom/JSON adapter, configured as rows and
+  reusing `PlaceMatcher`/`TOPICS`. Use Liveuamap or Deep South Watch only if
+  they are machine-readable and their terms allow reuse; otherwise use the
+  allowlisted `liveuamap` Telegram channel, and never scrape. Checked and
+  rejected: ReliefWeb (410/403), EMM/Medisys (403), NewsAPI-class services
+  (their terms forbid retention). Possible bounded layers: OCHA HDX and UNHCR
+  ODP.
+- **M11 silence zones**: a composite absence layer over A0's
+  `family_buckets`/`family_baselines`. It needs a dense candidate universe
+  built from warm baselines, and per-slot source health that suppresses on
+  any deficit (failure must never read as silence). It must be
+  precision-aware (a country centroid is not a country), have a minimum
+  expected volume, and count only positive corroboration (an observed IODA
+  outage counts; a missing weather alert does not). Render it hollow or
+  hatched, and show "warming up" until `MIN_BASELINE_DAYS` of healthy
+  collection exist.
+- **Scheduler and SOCKS5 transport**: bounded concurrency, at most one
+  in-flight job per source, cancellation. The proxy must fail closed via
+  `LES_SOCKS5_PROXY`, and `.onion` needs `socks5h://` (proxy-side DNS).
+  WebSockets must be handed the SOCKS stream, and Telegram needs the
+  grammers `proxy` feature. Redact proxy credentials.
+- **Nostr + fediverse chatter**, experimental. Dedup ids before counting,
+  label relay/instance lists as sampled coverage, and verify Nostr
+  signatures.
 
-Two properties of the implemented seam are load-bearing rather than
-stylistic, and a later change should not quietly undo them:
+## Parked
 
-- The **ingest leg is streaming** — `sweep_history` takes a per-message
-  callback and returns no `Vec`. Observing and dropping in the same call is
-  what keeps up to `PER_CYCLE_LIMIT` = 200 message texts from being
-  materialized at once (product rule 2).
-- The **media leg returns a `Vec`** of `ChannelVideo`, which is allowed only
-  because materialized results are already the documented Media exception
-  (product rule 7). That struct deliberately carries no sender.
-
-## M9: Truth — the signal contract
-
-M9 is no longer the on-scene publishing milestone. That work is deferred (kept
-below as M12) in favour of correctness: M1–M8 built machinery that runs but
-does not tell the truth about what it puts on screen first.
-
-The contract page is [SIGNAL_MODEL.md](SIGNAL_MODEL.md) — read it before
-touching a family, a unit, a location role, or a scoring membership. It is the
-machine-checkable form of product rule 1.
-
-### The defects M9 addresses
-
-- **Aggregate chatter was stored as media attention.** Every Bluesky/Telegram
-  rollup normalized to `EventKind::NewsAttention`, with post count written into
-  `article_count` and a synthetic headline the row-level licence check then
-  stripped. That is what produced Daily Events prose like *"16 media-attention
-  records across zero identified outlet domains, with no headline metadata."*
-  Product rule 1 was being violated in the database itself.
-- **`is_discrete_event()` was literally `!is_attention()`**, so any third kind
-  of observation fell into the event branch and contributed event count,
-  recency, severity, and precision to the unrest score. A zero kind weight
-  could not save it, because the count term counts records, not weights.
-- **NOAA alerts scored as civil unrest** (they normalized to `Disruption`).
-- **Attention is geocoded to the publisher, not the story** — GDELT DOC
-  resolves `sourcecountry`, so the attention layer shades the outlet's country.
-  Quarantined via `LocationRole::PublisherOrigin`. A2 has now chosen the
-  replacement: GKG 2.1 `V2ENHANCEDLOCATIONS` as `MentionedPlace`. An unlisted
-  country still drops the record entirely — see A3 below, re-scoped.
-- **Most days read `attention 0 · events N`.** `sched::backfill_windows` is
-  written, tested, and called by nothing.
-- ~~**Media search times out** — providers run sequentially under one 30 s
-  total-request timeout, retried only on connect errors.~~ Fixed: the three
-  provider legs run concurrently under per-provider deadlines.
-- ~~**Bluesky's off-switch does not close the socket.**~~ Fixed: the
-  socket is now started and stopped by the same switches as every other
-  source.
-
-### Status
-
-| Item | State |
-|---|---|
-| A0 contract page (`docs/SIGNAL_MODEL.md`) | Done |
-| A0 types — `SignalFamily`, `LocationRole`, `ChannelClass`, `permits()`, `volume_count` | Done (`core-types`) |
-| A0 scoring — family-driven accumulator, per-family buckets and baselines | Done (`analytics`) |
-| A1 channel class in the chatter accumulator key and the derived rollup id | Done (`chatter`, `source-telegram`) |
-| A1 migration `0004_signal_families.sql` — shadow table, backfill, rebuild marker | Done; four tests migrate a real v3-shaped database and assert per-record classification, the rebuild, digest invalidation, and idempotence |
-| A1 storage propagation — queries, row structs, family predicates | Done for `crates/storage` |
-| Digest facts-schema version and cache invalidation | Done (`storage`: stamped on store, filtered on load, pruned at open) |
-| `daily-digest` attention section counts only `MediaAttention`; alerts named as warnings in the event section | Done |
-| Desktop UI family awareness; `PublisherOrigin` out of the spatial attention layer | Done (chatter lane and marker toggle, family-annotated legend, publisher-origin rows dropped from the marker layer) |
-| `services/api`, `services/workers`, Parquet schema, committed API fixture | Done (`SELECT *` snapshots carry the new columns; fixture regenerated) |
-| Same-change docs for the family split | Done (`SIGNAL_MODEL`, `DATA_MODEL`, `SCORING`, `VISUALIZATION`, `API`, `ARCHITECTURE`, `SAFETY_AND_PRIVACY`, `DEVELOPMENT`, `ENGINEERING_NOTES`, `CONTRIBUTING`, `README`, `CHANGELOG`) |
-| E — media orchestration | Done (three concurrent provider legs, per-leg deadlines, generation-stamped results, supersession) |
-| E — Bluesky lifecycle | Done (`start_stream`/`stop_stream`; the socket is the switch, pending windows discarded, five lifecycle tests) |
-| E — theme filtering and incremental baselines | Deferred to the performance section, which is sequenced after A2 |
-| A2 — GDELT GEO/GKG spike: fixtures plus a written finding | Done (`docs/GDELT_GEO_GKG.md`, fixtures in `crates/source-gdelt/tests/data/spike-a2/`). **Decision: option (b), GKG 2.1** — GEO 2.0 is a hard 404 and has no live endpoint. **M9 closes here.** |
-
-### Ordering that is load-bearing
-
-The bucket and baseline representation is settled **before** the performance
-work (theme filtering, incremental baselines), so we do not tune a
-representation we are about to replace. Incremental baselines must also
-tolerate out-of-order arrival, because M9.1 backfill inserts into the past.
-
-### Behaviour changes that must ship with numbers
-
-Moving `OfficialAlert` out of unrest is a real change, not a free declaration:
-it visibly lowers US-heavy unrest scores. Before/after numbers on a live
-database are part of shipping it.
-
-## M9.1: the selected GDELT implementation
-
-Separately estimated. A2 has now chosen GKG ingestion over the GEO aggregate,
-so this is the larger of the two shapes. Carries A3 (a
-country name/alias index — `CountryIndex` exposes only `country_at()` and
-`centroid_by_iso_a2()`, so it cannot normalize names) and A4, a **coverage
-ledger** rather than a scalar backfill marker: intervals keyed by
-`(provider, query/config hash, adapter version, start, end, status)`, because a
-scalar cannot express gaps, failed windows, truncation, or a query change.
-
-A2 settled the dataset: **GKG 2.1**, not GEO. Full measurements and evidence
-are in `docs/GDELT_GEO_GKG.md`; the load-bearing results are:
-
-- **GEO 2.0 returns 404** for every mode, format, scheme, and path tried, from
-  two networks, while sibling `/api/v2/` endpoints serve. Every GEO-based
-  estimate previously recorded here was written against an endpoint that no
-  longer exists.
-- **GKG gives real linkage**: one 15-minute English window holds 781 articles,
-  173 domains, 676 distinct places and 1,639 distinct (domain, place) edges,
-  with a headline on 100% of rows and geography on 78.7%.
-- **Precision is per-mention**: 30.7% city-or-finer, 17.2% admin, 52.1%
-  country. Country-type mentions carry centroid coordinates and must never
-  render as points.
-- **Themes are document-level.** GKG has no theme-to-location edge; offset
-  proximity yields a median of 2 and a p90 of 7 candidate themes per location,
-  with 20.5% having none within +/-100 characters.
-- **Idempotency is clean**: `GKGRECORDID` is unique, adjacent and 24h-apart
-  windows share zero URLs, files are immutable, and the ETag is the object MD5.
-  The 15-minute filename is the natural A4 ledger unit.
-- **Volume**: ~470 MB/day English, ~1.28 GB/day with translation, ~8.8 GB for
-  seven days combined. Parsing is ~0.07 s per file; download dominates.
-  Sizing the desktop/worker split against this is the first M9.1 question.
-- **History** reaches back to 2015-02-18 by direct filename addressing.
-
-Corrections to constraints previously recorded here as settled:
-
-- DOC **does** accept arbitrary explicit `startdatetime`/`enddatetime`,
-  verified 60 days and ~2 years back. The 7-day ceiling applied to the
-  relative `TIMESPAN` parameter only.
-- The DOC 250-result cap bites far earlier than "a broad 6-hour query": a
-  **one-hour** `DEFAULT_QUERY` window returned 250 articles all from a single
-  15-minute slot, and that slot was *outside* the requested window.
-- The "112 requests, roughly 9 minutes at the 5 s limiter" figure is void.
-  DOC 429s are **server-side load shedding, not client rate limiting** —
-  6 of 8 requests spaced 20 s apart were rejected. Any DOC backfill needs
-  backoff, a coverage ledger, and no promise of bounded completion.
-
-A3 is **re-scoped**: with GKG as the spatial record, expanding the country
-name index is no longer the point. The defect worth fixing is that an unknown
-country name fails normalization and discards the whole DOC article rather
-than leaving it ungeocoded (9.6% of records in a real sample).
-
-**No window-level pseudo-join ships** — there is no shared record key.
-
-A4 (the coverage ledger) is **done** (2026-09-02): migration
-`0005_coverage_ledger`, storage plumbing (`record_coverage`/
-`coverage_covered`), both fetch cycles record each DOC/Events/GKG window, and
-`backfill_windows` now drives a bounded, restartable GKG backfill pass in the
-worker (`LES_GKG_BACKFILL_START`/`LES_GKG_BACKFILL_MAX`, off by default).
-A3 remains open.
-
-## M10: Reach
-
-- **Scheduler**: `SignalSource` is deliberately not dyn-safe, so a
-  `Box<dyn SourceDriver>` table is out. Requirements rather than a shape:
-  bounded concurrent jobs, at most one in-flight job per source, per-source
-  cancellation, and control messages processed while a long fetch runs.
-  Migrate sources one at a time.
-- **Transport, fail closed**: an external SOCKS5 proxy via `LES_SOCKS5_PROXY`
-  (no embedded Tor). `.onion` needs proxy-side DNS — `socks5h://`, not a bare
-  `127.0.0.1:9050`; reqwest distinguishes them.
-  `tokio_tungstenite::connect_async` opens its own TCP connection and is not
-  routed automatically, so build the SOCKS stream first and hand it to the
-  WebSocket/TLS handshake. Telegram is proxyable only with the grammers
-  `proxy` feature enabled. An unreachable proxy errors the source and says so —
-  never a silent direct fallback. Redact proxy credentials from status and logs.
-- **Telegram classified packs** ✅ (2026-09-09, runtime + schema): a
-  structured TOML catalog (`crates/source-telegram/src/catalog.rs`), not a
-  handle list, because a handle list cannot carry mandatory class and region.
-  Entries without explicit provenance are rejected at load, not defaulted —
-  including `class = "unspecified"`, which asserts nothing. The same catalog
-  feeds both ingest and Telegram media search
-  (`LES_TELEGRAM_CHANNEL_CATALOG` replaces the compiled-in neutral allowlist
-  for both legs); a non-neutral channel's volume rolls up in its own claims
-  lane via the accumulator key, and its Media hits carry the class in the
-  visible attribution. Configured `region` is channel provenance, never the
-  geolocation of a post (pinned by test). Resistance/militia,
-  junta/pro-military, Thai deep south, and narco/crime pack *contents* are
-  the remaining sub-item — each handle's terms and live status are verified
-  before it lands, the same bar the neutral allowlist was built to.
-- **`crates/source-feeds`**: one generic RSS/Atom/JSON adapter with the feed
-  list as configuration (url, shape, region, topic, class, cadence), reusing
-  `chatter::PlaceMatcher` and `TOPICS`. Liveuamap regional feeds and Deep South
-  Watch become config rows. Verify each endpoint is machine-readable and its
-  terms permit reuse first; if Liveuamap has no public feed, use the
-  `liveuamap` Telegram channel already on the allowlist rather than scraping.
-- **`crates/source-ucdp`** ✅ (2026-09-12, runtime + schema): the verified
-  ACLED-analogue for exactly the regions ACLED covers thin or the account is
-  date-restricted — DRC/Great Lakes, the Sahel, the Horn. Verified facts:
-  the API is **live** (`ucdpapi.pcr.uu.se/api/gedevents/26.1`, 401 without a
-  token), **free** (token by email to the maintainer, 5,000 requests/day),
-  **geocoded** (lat/lon + `where_prec` precision code + adm1 per event, with
-  monthly candidate releases between the yearly freezes), and openly licensed
-  for research reuse with attribution. Same shape as `source-acled`:
-  token-gated `from_env` (`UCDP_ACCESS_TOKEN`, sent as the
-  `x-ucdp-access-token` header and never logged), event-family
-  normalization, `where_prec` mapped to the point-vs-region precision
-  contract (1–3 city, 4 admin1, 5–7 country — centroids shade regions, never
-  points). Differences from ACLED that were settled on the way in: no OAuth
-  (the personal token is static, so there is no token cache), no page loop
-  (tens of thousands of events a *year* — one 1,000-row page always covers
-  the 31-day lookback window, and a full page logs a loud warning rather
-  than silently truncating), Gleditsch–Ward numeric country ids resolved by
-  a new `iso3` table (historical states map to their ISO successor, unknown
-  codes keep the row with an empty `country_iso`), and — because the licence
-  permits reuse — `row_level_permitted` is **true**, so its rows reach the
-  Daily Events third-party path where ACLED's cannot. Poll cadence is 24 h
-  (yearly freeze + monthly candidates). Desktop, worker, Settings/About,
-  attribution table, a fifth marker glyph (pentagon — ACLED's diamond is the
-  same family and must stay tellable apart), the CI feature matrix, and a
-  six-test mock-server suite all landed with it. It fills event data where
-  Telegram could not — see the 2026-09-12 verification pass in
-  `crates/source-telegram/src/lib.rs`. ReliefWeb (v1 410 Gone, v2 403),
-  EMM/Medisys (403), and NewsAPI-class services (ToS forbid metadata
-  retention) were checked and rejected in the same pass; OCHA HDX (keyless
-  CKAN, CC-BY) and UNHCR ODP (CC BY 4.0) are possible bounded thematic
-  layers, not firehoses; Global Forest Watch is the Amazon-environment
-  candidate but is raster/alert data — a separate family decision, not a
-  chatter source. **Remaining: a live end-to-end run against the real API
-  once a token exists** — the mock suite covers the wire shape, not UCDP's
-  actual replies.
-- **Nostr + fediverse**, behind an experimental flag, feeding the existing
-  `ChatterAccumulator`. Bounded id/URI deduplication *before* counting is built
-  in from the start — the same Nostr event appears on many relays and the same
-  post on many instances. Mastodon public timelines may need auth, may be
-  disabled per instance, and cap at 40 statuses per call, so "keyless" is
-  instance-dependent. A relay/instance list is sampled coverage, not a
-  firehose, and must be labelled as such wherever counts appear. Nostr is
-  sybil- and spam-sensitive: verify signatures and reflect that in confidence.
-
-### M10 source expansion — implementation tasks
-
-Scoped in [adr/0001-ondemand-media-sources.md](adr/0001-ondemand-media-sources.md)
-(proposed). Ordered by value-to-risk; nothing here may widen the Media
-exception until the per-source terms review in that note is done.
-
-- [x] **Telegram classified packs** (Media + ingest — no new network surface):
-  - [x] TOML catalog schema (`id`, `handle`, `class`, `region`, `cadence`);
-        load-time rejection of entries missing `class` or `region`.
-  - [x] `chatter` accumulator key gains a class lane so `Partisan`/
-        `Combatant`/`State` volume exits the neutral aggregate. *(Already
-        landed in M9 A1; the catalog now drives it.)*
-  - [x] Media leg reads the same catalog (read-only session); a non-neutral
-        channel's class is shown in the results list, not only on hover.
-  - [ ] Per-channel terms verified before each handle lands. *(Pack contents
-        still open — no non-neutral handles are configured yet.)*
-- [ ] **`crates/source-feeds`** (ingest only — article links, not video):
-  - [ ] Generic RSS/Atom/JSON adapter with feed rows
-        (`url`, `shape`, `region`, `topic`, `class`, `cadence`), reusing
-        `chatter::PlaceMatcher` and `TOPICS`.
-  - [ ] Liveuamap regional feeds and Deep South Watch as the first config rows,
-        after machine-readable + terms verification; otherwise the `liveuamap`
-        Telegram channel (already allowlisted), not scraping.
-- [ ] **Nostr + fediverse** (experimental flag):
-  - [ ] Ingest: bounded id/URI dedup *before* counting; relay/instance list
-        labelled as sampled coverage; Nostr signatures verified.
-  - [ ] Media leg (later): same place-scoped, time-bounded, capped, transient
-        shape as the Bluesky leg — only after ingest-side confidence holds.
-
-No task above adds persistence, background collection, sender exposure, or
-watch-page stream extraction to the Media page.
-
-### DrugsData: blocked, not dropped
-
-DrugsData requires **written permission** before its data is reused in another
-software system, and expects **no new samples before 2027** — zero
-DrugsData-origin results for 2026 — so "continuous lab ingestion" does not
-match the source's current state. M9 declares the `Measurement` family in the
-matrix and in validation, which is genuinely free under long-form storage. It
-builds no adapter, no source, and no renderer lane. Revisit only with written
-permission.
-
-## M11: Silence zones
-
-A composite absence layer: several signals dropping together against their own
-28-day baselines, rendered as its own inspectable layer.
-
-The naïve version could not have worked. `BaselineRow` holds one *combined*
-baseline per cell/slot, so it cannot say which signal changed; sparse buckets
-omit zeros, so absence is invisible; and **source failure is indistinguishable
-from silence** — a GDELT timeout or a disabled Bluesky would paint the world
-dark.
-
-A0's `family_buckets` and `family_baselines` are the prerequisite, and are the
-reason those tables are long-form. Still required:
-
-- a **dense candidate universe** built from warm baselines, not from rows that
-  happen to exist;
-- **per-slot source coverage and health**, suppressing whenever a contributing
-  source is disabled, reconnecting, degraded, truncated, or late — suppression
-  is per source-family deficit, not the whole region — and emitting silence
-  only above a minimum number of healthy eligible signals;
-- **precision awareness**, so one country-centroid H3 cell cannot stand for a
-  whole country;
-- **minimum expected volume**, not merely minimum history;
-- **corroboration as positive evidence only** — an observed IODA outage counts;
-  *absence of a weather alert is normal* and is not corroboration.
-
-Rendered hollow or hatched: silence must not read as a hotspot. It cannot ship
-straight after M10, because new sources need `MIN_BASELINE_DAYS` of *healthy*
-collection first; until then the layer shows "warming up" rather than a number.
-
-## M12: voluntary on-scene channels (deferred)
-
-Formerly M9, deferred by decision rather than dropped. Any on-scene publishing
-work begins with a threat model and a small, safety-reviewed end-to-end
-prototype. It must provide:
-
-- publisher and newsroom authentication, provenance, and capture-time history;
-- explicit states such as unreviewed, identity verified, corroborated,
-  disputed, and corrected, rather than a truth badge;
-- approximate or hidden location by default, optional delay, emergency
-  cutoff, metadata stripping, expiring sessions, and publisher-controlled
-  retention;
-- moderation, anti-impersonation controls, bystander privacy, replay/deepfake
-  warnings, audit trails, and correction/retraction distribution;
-- incident-response and legal/licensing review before hosted deployment.
-
-Voluntary publishing is in scope. Covert tracking, location inference, and
-tactical targeting are not.
-
-## UI/UX polish — planned (from live review)
-
-Captured from a live run; unassigned to a milestone, each independently
-scoped and pickable in any order.
-
-- **Country labels are missing or wrong in some areas.** ✅ Done (2026-09-02):
-  the label pass now uses Natural Earth's hand-placed `LABEL_X`/`LABEL_Y`
-  anchors (falling back to the geometric centroid), which fixes labels that
-  sat in the ocean for multi-part countries, and each label is drawn at most
-  once per frame. (`crates/geo-utils` `iter_label_points`, `map_view.rs`.)
-- **Dashboard should be a side bar.** ✅ Done (2026-09-02): navigation is now
-  a left sidebar with Map, Timeline, Daily Events, Media, Settings, and About
-  each one click away. Settings and About are pages rather than modal
-  windows, and Timeline is a full-page copy of the map's time-window strip
-  (`apps/global-signal-desktop/src` `app.rs`, `panels.rs`,
-  `timeline_strip.rs`).
-- **Media page reliability.** ✅ Done (2026-09-02): the provider legs already
-  ran concurrently under per-leg deadlines (M9 E); this pass made the
-  remaining failures visible rather than silent — an all-failed search no
-  longer reads "no video found", swallowed webview errors are logged, and
-  HLS (`.m3u8`) results render a visible "open in browser" note instead of a
-  dead `<video>`. (`media.rs`, `video.rs`.)
-- **On-map source popup.** ✅ Done (2026-09-02): clicking a point opens a small
-  popup over the point listing that record's source and outlet domains,
-  instead of the indirect side inspector; clicking empty map still selects
-  the cell. (`apps/global-signal-desktop/src/map_view.rs`, `panels.rs`;
-  `crates/storage` `EventPoint.outlet_domains`.)
+- **M12 voluntary on-scene publishing.** It would start with a threat model
+  and a safety-reviewed prototype. Requirements: publisher authentication and
+  provenance; review states instead of a truth badge; approximate or delayed
+  location by default; moderation and anti-impersonation;
+  correction/retraction distribution; legal review before any hosted
+  deployment. Covert tracking and location inference stay out of scope.
+- **DrugsData**: needs written permission to reuse, and there are no new
+  samples before 2027. The `Measurement` family is declared; no adapter will
+  be built without permission.
+- **Basemap Phase 4** (Web-Mercator warp) and **moving layers** (CelesTrak,
+  AIS): build only on demand, with a thinning, precision, and privacy design
+  first.
+- **Telegram grammers glue test.** The seam has eleven fake-driven tests;
+  `live.rs` is covered by `cargo check -p source-telegram --features live`
+  and live runs. **Local `compose-smoke`** is covered by CI.
 
 ## Standing risks
 
-1. Bundled DuckDB MSVC builds are slow — mitigated by a workspace-level
-   dependency, CI caching, and crate boundaries.
-2. eframe/wgpu lockstep churn — mitigated by pins and dedicated upgrade PRs.
-3. The egui performance cliff — mitigated by cached meshes and a perf smoke
+1. Bundled DuckDB MSVC builds are slow. Mitigated by a workspace dependency,
+   CI caching, and crate boundaries.
+2. eframe/wgpu lockstep churn. Mitigated by pins and dedicated upgrade PRs.
+3. The egui performance cliff. Mitigated by cached meshes and a perf smoke
    test.
-4. DuckDB cross-process locking — mitigated by the single-writer rule and the
+4. DuckDB cross-process locking. Mitigated by the single-writer rule and the
    Parquet handoff.
-5. Source geocoding to centroids — mitigated by the precision contract.
-6. No GPU in CI — mitigated by headless pipeline tests.
-7. Coverage bias being misread as ground truth — mitigated by component
-   separation, confidence badges, and in-app disclosure.
+5. Sources that geocode to centroids. Mitigated by the precision contract.
+6. No GPU in CI. Mitigated by headless pipeline tests.
+7. Coverage bias read as ground truth. Mitigated by component separation,
+   confidence badges, and in-app disclosure.
 
 ## Quality bar
 
-Every change must keep the gates in
-[DEVELOPMENT.md](DEVELOPMENT.md#common-commands) green, plus the source
-feature matrix in `.github/workflows/ci.yml` for ingest or feature work.
-Fixtures remain the deterministic offline regression base; the desktop
+Every change keeps `scripts/gates.ps1 -Matrix` green (the gate list in
+[DEVELOPMENT.md](DEVELOPMENT.md#common-commands) plus the feature union CI
+runs). Fixtures remain the deterministic offline regression base; the desktop
 remains live-data-only.

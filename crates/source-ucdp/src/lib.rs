@@ -1,7 +1,8 @@
 //! UCDP GED source adapter (M10). Live, token-gated ingestion of discrete
-//! georeferenced conflict events — the ACLED-analogue for regions ACLED
-//! covers thin or a myACLED account cannot reach (DRC/Great Lakes, the
-//! Sahel, the Horn; docs/ROADMAP.md § M10, scoped 2026-09-12).
+//! georeferenced conflict events — the desktop's geocoded armed-conflict
+//! record (ongoing civil wars such as Myanmar's, the Sahel, the Great Lakes;
+//! docs/ROADMAP.md § M10). Recent months come from UCDP's monthly candidate
+//! releases, older ones from the annual release ([`version_slices`]).
 //!
 //! Access requires a personal access token (free, by email request to the
 //! UCDP maintainer; 5,000 requests/day) and is **feature-gated behind
@@ -32,15 +33,95 @@ use core_types::{
 };
 use serde_json::Value;
 
-/// The production GED events endpoint. The version sits in the path;
-/// [`live::UcdpSource::with_read_url`] overrides the whole base so tests can
-/// point at a local server.
-pub const GED_URL: &str = "https://ucdpapi.pcr.uu.se/api/gedevents/26.1";
+/// The production GED events endpoint **without** a version segment; the
+/// live adapter appends one per date slice (see [`version_for_month`]).
+/// [`live::UcdpSource::with_read_url`] overrides this base so tests can point
+/// at a local server.
+pub const GED_BASE: &str = "https://ucdpapi.pcr.uu.se/api/gedevents";
 
-/// Rows requested per page. The documented page cap is 1,000; at UCDP's
-/// volume (tens of thousands of events a *year*) one window never needs more
-/// than one page at this size, so there is no page loop at all.
+/// The newest **annual** GED release and the last calendar year it covers.
+/// The annual release is final data but lags a full year: `26.1` ends on
+/// 2025-12-31. Anything later lives only in the monthly *candidate* releases
+/// (docs/ENGINEERING_NOTES.md, "UCDP annual vs candidate"). Bump both when
+/// UCDP publishes the next annual (mid-year, e.g. `27.1` covering 2026).
+pub const ANNUAL_VERSION: &str = "26.1";
+/// Last calendar year [`ANNUAL_VERSION`] covers.
+pub const ANNUAL_THROUGH_YEAR: i32 = 2025;
+
+/// Rows requested per page (the documented API cap).
 pub const PAGE_LIMIT: u32 = 1000;
+
+/// Upper bound on pages read per version slice, so a mis-sized window or a
+/// misbehaving `TotalCount` cannot turn one poll into a request storm
+/// (20 × 1,000 rows is far beyond any month of worldwide GED events).
+pub const MAX_PAGES: u32 = 20;
+
+/// The GED version that holds events for one calendar month: the annual
+/// release for months it covers, otherwise that month's candidate release
+/// `YY.0.M` (e.g. October 2026 → `26.0.10`). A candidate is published a few
+/// weeks after its month ends, so the newest month's version may not exist
+/// yet — the live adapter treats that as "nothing published", not an error.
+pub fn version_for_month(year: i32, month: u32) -> String {
+    if year <= ANNUAL_THROUGH_YEAR {
+        ANNUAL_VERSION.to_owned()
+    } else {
+        format!("{}.0.{}", year.rem_euclid(100), month)
+    }
+}
+
+/// One request slice: a GED version and the inclusive date range read from
+/// it. Pure so the slicing is testable without the network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionSlice {
+    /// Version path segment, e.g. `26.1` or `26.0.10`.
+    pub version: String,
+    /// First covered day (inclusive).
+    pub start: NaiveDate,
+    /// Last covered day (inclusive).
+    pub end: NaiveDate,
+    /// True for the annual release, whose absence is a real error; false for
+    /// a candidate, which may simply not be published yet.
+    pub annual: bool,
+}
+
+/// Split an inclusive day range into version slices: one slice for the part
+/// the annual release covers, then one per calendar month after it, each
+/// clipped to the range.
+pub fn version_slices(start: NaiveDate, end: NaiveDate) -> Vec<VersionSlice> {
+    use chrono::Datelike;
+    let mut out = Vec::new();
+    if end < start {
+        return out;
+    }
+    let annual_end = NaiveDate::from_ymd_opt(ANNUAL_THROUGH_YEAR, 12, 31).expect("valid date");
+    if start <= annual_end {
+        out.push(VersionSlice {
+            version: ANNUAL_VERSION.to_owned(),
+            start,
+            end: end.min(annual_end),
+            annual: true,
+        });
+    }
+    let mut cursor = start.max(annual_end + chrono::Duration::days(1));
+    while cursor <= end {
+        let (y, m) = (cursor.year(), cursor.month());
+        let next_month = if m == 12 {
+            NaiveDate::from_ymd_opt(y + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(y, m + 1, 1)
+        }
+        .expect("valid date");
+        let slice_end = end.min(next_month - chrono::Duration::days(1));
+        out.push(VersionSlice {
+            version: version_for_month(y, m),
+            start: cursor,
+            end: slice_end,
+            annual: false,
+        });
+        cursor = next_month;
+    }
+    out
+}
 
 /// Normalize one UCDP GED event (one GeoJSON feature's `properties` object)
 /// → one discrete event.
@@ -422,5 +503,54 @@ mod tests {
         let e = normalize_event(&row).unwrap();
         assert_eq!(e.severity, Some(0.0));
         assert!(!e.themes.contains(&"fatalities_reported".to_owned()));
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn months_after_the_annual_use_their_candidate_release() {
+        assert_eq!(version_for_month(2025, 7), ANNUAL_VERSION);
+        assert_eq!(version_for_month(2026, 1), "26.0.1");
+        assert_eq!(version_for_month(2026, 10), "26.0.10");
+    }
+
+    /// The bug this guards: reading only the annual release returned zero
+    /// events for any window after its last covered year.
+    #[test]
+    fn a_window_spanning_the_annual_boundary_splits_by_month() {
+        let s = version_slices(d(2025, 12, 20), d(2026, 2, 10));
+        let got: Vec<_> = s
+            .iter()
+            .map(|v| (v.version.as_str(), v.start, v.end, v.annual))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (ANNUAL_VERSION, d(2025, 12, 20), d(2025, 12, 31), true),
+                ("26.0.1", d(2026, 1, 1), d(2026, 1, 31), false),
+                ("26.0.2", d(2026, 2, 1), d(2026, 2, 10), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recent_window_never_touches_the_annual() {
+        let s = version_slices(d(2026, 8, 1), d(2026, 11, 28));
+        assert_eq!(s.len(), 4);
+        assert!(s.iter().all(|v| !v.annual));
+        assert_eq!(s[3].version, "26.0.11");
+        assert_eq!((s[3].start, s[3].end), (d(2026, 11, 1), d(2026, 11, 28)));
+    }
+
+    #[test]
+    fn an_inverted_range_is_empty() {
+        assert!(version_slices(d(2026, 3, 2), d(2026, 3, 1)).is_empty());
     }
 }

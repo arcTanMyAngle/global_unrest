@@ -27,7 +27,8 @@ precision rules.
    suite for any credentialed or on-demand network path you touched, and the
    no-default-features leg for any feature-wiring change.
 
-3. CI runs each source feature separately, the three desktop-only features,
+3. CI runs each source feature separately, the four desktop-only features
+   (gemini-live, media-live, video-embed, tiles-live),
    and the complete union. Keep .github/workflows/ci.yml in sync if the
    feature surface changes.
 
@@ -54,6 +55,8 @@ Update the relevant documentation in the same pull request:
 | Visualization encoding or performance contract | docs/VISUALIZATION.md |
 | Milestone status, open operational item, or planned direction | docs/ROADMAP.md |
 | A build/tooling trap or source quirk that cost real debugging time | docs/ENGINEERING_NOTES.md |
+| A settled design decision with rejected alternatives | a new record in docs/adr/ |
+| The app icon | edit and rerun scripts/generate-icon.ps1; commit both files in assets/icon/ |
 
 ## Source and safety rules
 

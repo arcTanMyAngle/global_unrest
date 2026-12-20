@@ -54,7 +54,7 @@ mod api {
 /// Why generation is unavailable, in the words the page shows.
 pub fn unavailable_reason() -> &'static str {
     if api::BUILT {
-        "Set GEMINI_API_KEY (in the environment or a .env file) to write new \
+        "Add a Google Gemini API key in Settings → Set up keys to write new \
          digests. Days already generated stay readable without it."
     } else {
         "This build has the `gemini-live` feature off, so it can only read \

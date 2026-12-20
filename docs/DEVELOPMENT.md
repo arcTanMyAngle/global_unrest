@@ -22,13 +22,36 @@ cargo run -p global-signal-desktop
 The desktop enables GDELT, ACLED, NOAA, IODA, Bluesky, Telegram, the Daily
 Events Gemini path, on-demand media search, and the Windows player path by
 default. Credentials still control whether ACLED, Telegram, and Gemini
-generation are available. GDELT, NOAA, IODA, Bluesky, and the keyless media
-search legs are available without credentials.
+generation are available. GDELT, NOAA, IODA, Bluesky, and the keyless GDELT
+media search leg are available without credentials.
 
 Live updates begin automatically. Set LES_ONLINE=0 or LES_ONLINE=false to
 start with scheduled ingest polling paused; cached real data remains visible.
 An explicit Media-page search is still user-directed and can run. The desktop
 never loads synthetic fixtures.
+
+### Windows launcher and icon
+
+`scripts/install-shortcut.ps1` builds `--release` and creates "Live Earth
+Signals" shortcuts on the Desktop and in the Start Menu (`-NoBuild` reuses the
+existing exe, `-Uninstall` removes them). The shortcut's working directory is
+the repository root, which is where the desktop reads `.env`, `.env.local`,
+and `telegram.session`. The exe path comes from `cargo metadata`, so a custom
+`CARGO_TARGET_DIR` is respected.
+
+Release builds use the Windows GUI subsystem and have no console. When stdout
+is absent, logging goes to `<data dir>/logs/desktop.log` and panics and
+startup failures are logged there too. The file is appended to, so a second
+launch never wipes the log of a copy that is still running; a launch that
+finds it over 8 MB first renames it to `desktop.prev.log`. A `cargo run`
+or redirected stdout keeps logging to stdout.
+
+The icon is generated, not hand-drawn: `scripts/generate-icon.ps1` writes
+`assets/icon/live-earth-signals.ico` (16–256 px) and the 256 px PNG that
+`main.rs` embeds as the window icon. `apps/global-signal-desktop/build.rs`
+converts the `.ico` into a `.res` file and passes it to the MSVC linker, so
+no resource compiler or extra build dependency is needed; other targets skip
+that step. Rebuild after regenerating the icon.
 
 ## Common commands
 
@@ -41,6 +64,8 @@ cargo test --workspace
 # Live source/transport paths against local mock servers
 cargo test -p source-acled --features live
 cargo test -p source-ucdp --features live
+cargo test -p source-crime --features live
+cargo test -p source-wikipedia --features live
 cargo test -p source-noaa --features live
 cargo test -p source-ioda --features live
 cargo test -p source-bluesky --features live
@@ -60,8 +85,12 @@ Other documents link here rather than restating the list.
 Feature-wiring changes also need no-default-features coverage:
 
 ~~~sh
-cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
+cargo test -p global-signal-desktop -p workers --no-default-features --features "workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
 ~~~
+
+CI tests each source feature by itself, the complete union, and the
+desktop-only gemini-live, media-live, video-embed, and tiles-live features.
+The exact per-feature matrix and mock suites live in .github/workflows/ci.yml.
 
 `cargo check` and `cargo clippy` do not link. After a dependency or linking
 change, build the real desktop binary — see
@@ -80,6 +109,62 @@ cargo bench -p analytics -- --quick
 package-level form works; running `--bench scoring` directly hits the lib's
 own empty libtest bench target first, which rejects criterion's `--quick`
 flag.
+
+### Helper scripts
+
+Windows PowerShell helpers in `scripts/`; run each with
+`powershell -ExecutionPolicy Bypass -File scripts/<name>.ps1`.
+
+- `gates.ps1` runs the gates above with a compact PASS/FAIL table; `-Quick`
+  is fmt/clippy/test, `-Only a,b` picks steps, `-Matrix` adds the
+  no-default-features union, `-Strict` runs each source suite on its own as
+  CI does, and `-List` prints the commands. Tests run through cargo-nextest
+  when it is installed, and cargo-deny overlaps the builds. Full logs go to
+  `target/gates/<step>.log`; the exit code is the number of failed steps.
+  Each step's latest result is merged into `target/gates/summary.json` with
+  the UTC time it ran (`At`) and the tree it ran on (`Head`: short HEAD,
+  `+dirty` with uncommitted changes, plus a `Tree` fingerprint of them).
+- `install-build-tools.ps1` installs prebuilt `sccache` and `cargo-nextest`
+  from their GitHub releases after checking each published SHA-256;
+  `-Configure` also writes a user-level `~/.cargo/config.toml` (sccache as the
+  rustc wrapper, no debug info for dependencies). With both, a full
+  `gates.ps1 -Matrix` run dropped from about 35 minutes to about 8.
+- `status.ps1` prints a one-screen status: working tree, last gate run,
+  signing, open PRs/issues, and the last CI run. The gate line counts each
+  step once, gives the oldest result's age, and names steps whose result
+  came from a different tree than the current one, e.g.
+  `gates 6/6 passed, oldest 3d ago; matrix stale (957d4ff+dirty:1a2b3c4, 3d ago)`
+  (a dirty tree is labelled with its short fingerprint). Each gh list prints
+  `none` when empty and `gh unavailable` when gh fails.
+- `smoke.ps1` is a bounded live run: it builds the debug desktop (skip with
+  `-NoBuild`), runs it for `-Minutes` (1-3, default 2) against a throwaway
+  `LES_DATA_DIR` in `-OutDir` (default `target/smoke/<UTC timestamp>`, which
+  also holds build, stdout and stderr logs), closes the window gracefully at
+  the deadline and force-stops only if it has not exited 15 s later, prints
+  `shutdown: clean|forced|crashed(<code>)`, and then runs `live-report.ps1`
+  into `report.md`. Keys come from the environment and the repo's `.env`
+  files, not from keys saved in the real data dir. The exit code is
+  live-report's failed-source count plus 100 for an early exit or forced stop,
+  or 200 when the build or setup fails.
+- `live-report.ps1 -Log <stdout log> [-Out report.md]` summarizes a
+  `RUST_LOG=info` desktop log per source; its exit code is the number of
+  init-failed or failed sources.
+- `cleanup.ps1` removes clean, merged `.claude/worktrees` worktrees and merged
+  local branches that no remaining worktree has checked out. A worktree still
+  at main's tip (no commits yet, usually fresh and in use) is kept unless
+  `-IncludeEmpty` is given. `-Remote` also deletes `origin/dependabot/*`
+  branches with no open PR, and skips that step entirely if the fetch or
+  `gh pr list` fails. `-DryRun` runs nothing that changes state (no prune,
+  fetch, remove, or delete). The exit code is the number of failed commands.
+- `setup-signing.ps1` configures SSH commit signing for this repository;
+  `-Register` adds the key to GitHub through `gh`.
+- `release.ps1 -Version x.y.z -Title "..."` bumps the version, closes the
+  CHANGELOG Unreleased section, runs the quick gates, and makes a signed
+  commit and tag. It never pushes. `-DryRun` prints the planned version line,
+  CHANGELOG heading and footer links and changes nothing; a failure after the
+  first file write prints the restore command.
+- `generate-icon.ps1` and `install-shortcut.ps1` are described under
+  [Windows launcher and icon](#windows-launcher-and-icon).
 
 ## Retention profiling harness
 
@@ -118,6 +203,11 @@ override layer (it only fills variables .env left unset). Process environment
 variables take precedence over both; credentials and session files must never
 be committed.
 
+Keys saved from Settings → Set up keys go to `credentials.env` in the app's
+data directory and load last, so they only fill variables that the process
+environment, .env, and .env.local left unset. That file is outside the
+repository, is written by the app, and is shown only as set/not set.
+
 | Variable | Purpose |
 |---|---|
 | RUST_LOG | Tracing filter, for example global_signal_desktop=debug. |
@@ -126,11 +216,14 @@ be committed.
 | LES_ONLINE | Live updates default on; 0, false, or no starts with polling paused. |
 | LES_RETENTION_DAYS | Events retention cap in days, enforced to the UTC day (a lower bound, see DATA_MODEL.md). 0 or unset keeps all retained records. |
 | LES_GDELT_DOC_ENDPOINT / LES_GDELT_EVENTS_URL | Point scheduled GDELT ingest at a local/mock endpoint. They do not configure Media search. |
-| ACLED_EMAIL / ACLED_PASSWORD | Authorized myACLED OAuth credentials. ACLED no longer uses API keys. |
+| ACLED_EMAIL / ACLED_PASSWORD | Worker only (`workers/acled-live`): authorized myACLED OAuth credentials. The desktop ignores them. |
 | LES_ACLED_TOKEN_URL / LES_ACLED_ENDPOINT | Local/mock ACLED OAuth or data endpoint. |
 | LES_ACLED_WINDOW | Inclusive fixed window, YYYY-MM-DD\|YYYY-MM-DD, for date-restricted ACLED accounts. |
 | UCDP_ACCESS_TOKEN | Free UCDP GED personal access token (by email request; 5,000 requests/day), sent as the `x-ucdp-access-token` header. |
-| LES_UCDP_ENDPOINT | Local/mock UCDP GED endpoint. |
+| LES_UCDP_ENDPOINT | Local/mock UCDP GED endpoint base (everything before the version segment). |
+| LES_WIKIPEDIA_ENDPOINT | Local/mock wiki base replacing en.wikipedia.org for the Portal:Current events raw-page request. Wikipedia is keyless. |
+| SOCRATA_APP_TOKEN | Optional city-crime Socrata app token; raises the rate limit and is sent only as the `X-App-Token` header. |
+| LES_CRIME_ENDPOINT_BASE | Test-only base URL replacing every city portal (mock-server suite). |
 | LES_NOAA_ENDPOINT | Local/mock NOAA alerts endpoint. |
 | LES_IODA_ENDPOINT | Local/mock IODA endpoint. IODA is keyless. |
 | LES_BLUESKY_ENDPOINT | Pin scheduled Bluesky Jetstream ingest to a local/mock or chosen endpoint. It does not configure Media search. |
@@ -151,8 +244,8 @@ cargo run -p source-telegram --features live --example login_setup
 
 The Media page is enabled by the media-live feature and makes no background
 requests. A person selects a place, optional topic, and one of the bounded
-time windows; the app then looks for public video through GDELT, Bluesky, and
-the configured Telegram allowlist. Results are held only in the current UI
+time windows; the app then looks for public video through GDELT and, when a
+session is configured, the Telegram allowlist. Results are held only in the current UI
 session and are never written to DuckDB, logs, or a cache.
 
 The Windows-only video-embed feature uses WebView2 through wry to render a
@@ -164,7 +257,8 @@ they cannot embed playback. Do not extract stream URLs from a watch page.
 
 - Analytics records and the Daily Events cache are stored in the per-user data
   directory, for example
-  %LOCALAPPDATA%\LiveEarthSignals\live-earth-signals\data on Windows.
+  %LOCALAPPDATA%\LiveEarthSignals\live-earth-signals\data on Windows, or
+  LES_DATA_DIR when set. Console-less launches write `logs/desktop.log` there.
 - The storage actor owns the DuckDB connection. The settings database is a
   separate local SQLite file.
 - On startup, the desktop removes legacy fixture rows and rebuilds derived
@@ -179,7 +273,7 @@ they cannot embed playback. Do not extract stream URLs from a watch page.
 ### Spike evidence fixtures
 
 `crates/source-gdelt/tests/data/spike-a2/` holds raw upstream captures backing
-the A2 finding in [GDELT_GEO_GKG.md](GDELT_GEO_GKG.md). They are **evidence,
+the A2 finding in [ADR-0002](adr/0002-gdelt-gkg-over-geo.md). They are **evidence,
 not test inputs**: no test reads them, nothing in the workspace depends on
 them, and they are deliberately unmodified — response headers, tab delimiters
 and all. Do not reformat them, and do not delete them as unused; their whole
@@ -196,7 +290,10 @@ docker compose up
 
 Compose starts a worker that owns its DuckDB database and publishes Parquet
 snapshots, then an API on http://localhost:8080 that reads only those
-snapshots. The Compose worker starts with fixture data and GDELT (set
+snapshots. The API also serves a phone-friendly list dashboard at `/`
+(`services/api/src/dashboard.html`, compiled into the binary, so you need to
+rebuild the API after editing it); README.md explains how to open it on the
+LAN. The Compose worker starts with fixture data and GDELT (set
 LES_SEED_FIXTURES=0 to skip the fixture base); the optional worker source
 features are opt-in at build time. For a no-network smoke run, set
 LES_ONLINE=0 in the shell before invoking Compose.
@@ -231,19 +328,6 @@ LES_PUBLISH_DIR to the same directory for workers and api, and mount it
 read-only in api. The API also honors LES_API_BIND and, for a private
 authorized deployment only, LES_API_ALLOW_ACLED=1. Read
 [API.md](API.md) before enabling the latter.
-
-## Feature coverage
-
-CI tests each source feature by itself, the complete source union, and the
-desktop-only gemini-live, media-live, video-embed, and tiles-live features.
-When changing feature wiring, mirror the workflow's no-default-features
-posture:
-
-~~~sh
-cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
-~~~
-
-The exact per-feature matrix and mock suites live in .github/workflows/ci.yml.
 
 ## Dependency and build policy
 

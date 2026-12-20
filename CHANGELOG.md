@@ -10,6 +10,32 @@ project with no published crate API to stabilize against.
 
 ### Added
 
+- **Wikipedia current events source.** The day-by-day items Wikipedia editors keep on Portal:Current events (armed conflicts and attacks, disasters, and other events) are read keylessly every hour for the last three UTC days. Each item shades its country (never a point) and is labelled with its ongoing story, for example "Myanmar civil war: …", so long-running wars that wire coverage and event datasets miss or publish late stay on the map. Only the one-line summary, story names, and cited links are kept (CC BY-SA 4.0, linked to the day's page).
+- **Daily Events reads as a rundown of the day.** The prompt now leads with what defined the day, takes the biggest stories first, keeps each named ongoing story together in one passage, and closes on what was quiet. The two separate sections (media attention, event data) are unchanged.
+- **City crime source.** Daily police-recorded crime totals for San Francisco, Seattle, Austin, and Dallas, fetched keylessly from each city's open-data portal every 12 hours as server-side counts (no incident rows, addresses, or category text are downloaded or stored). Drawn as lime hexagons at city hall with a "city crime" filter; kept out of unrest scores, spikes, and the events heat measure. An optional `SOCRATA_APP_TOKEN` raises the rate limit.
+- **Set up keys.** Settings now has a Set up keys section for the UCDP token, Gemini key, and Socrata app token. Keys are saved to `credentials.env` in the app's data folder, only their set/not-set state is shown, and the environment or `.env` still take precedence.
+- **Plain-language labels.** Map controls now say what they do, each with a hover explanation: "activity heatmap", "event markers", "unusual-spike rings", "US weather alerts", "latitude/longitude grid", "news attention", "social chatter", "export data", and plural event filters. Source status lines now point to Set up keys instead of environment variables.
+- **Desktop icon and Windows launcher.** The desktop exe and window now carry
+  an app icon (embedded by `build.rs` without a resource compiler; source art
+  regenerable with `scripts/generate-icon.ps1`). `scripts/install-shortcut.ps1`
+  builds the release exe and adds Desktop and Start Menu shortcuts, so the app
+  starts with a double-click instead of from a terminal.
+- **Log file for console-less launches.** With no stdout (a shortcut launch
+  of the release build), logs, panics, and startup errors go to
+  `<data dir>/logs/desktop.log` instead of being lost.
+
+- **Phone dashboard** at `GET /` on the services API: a self-contained,
+  iPhone-friendly list page (no map, no CDN) that you open on the home LAN at
+  `http://<pc-ip>:8080/`. It shows events, media attention, official alerts,
+  and chatter as separate tabs, each with its own volume unit. You can pick a
+  6h/24h/7d window, and the page shows country chips, a stale-snapshot
+  banner, and auto-refreshes every 5 minutes. `/events` rows now also carry
+  `source` and `country_iso`. ACLED stays excluded unless
+  `LES_API_ALLOW_ACLED=1`.
+- **Dashboard event detail**: tap a row to expand its place, time, themes,
+  outlets, and source article links (video links marked ▶), plus News,
+  Videos, Web, and Map search links for that event. `/events` rows now carry
+  `admin1`, `themes`, `links` (`{url, video}`), and `outlet_domains`.
 - **UCDP GED live source** (M10): `crates/source-ucdp` ingests curated
   georeferenced conflict events from the UCDP Georeferenced Event Dataset —
   the verified ACLED-analogue for regions ACLED covers thin or an account is
@@ -77,9 +103,42 @@ project with no published crate API to stabilize against.
   silenced by `LES_ONLINE=0` and by an unfocused window; imagery adds no
   records and is orientation only. Phase 1 (compositing, scrim, layer order)
   shipped in the same cycle.
+- **Maintainer scripts** in `scripts/`: `gates.ps1` runs the CLAUDE.md quality
+  gates and prints a compact PASS/FAIL table (`-Quick` for fmt/clippy/test,
+  `-Only` for named steps, `-Matrix` adds the no-default-features union; logs
+  in `target/gates`); `status.ps1` gives a one-screen repo status;
+  `cleanup.ps1` prunes merged worktrees and branches (`-DryRun`, `-Remote`);
+  `setup-signing.ps1` configures SSH commit signing; `install-build-tools.ps1`
+  installs checksum-verified sccache and cargo-nextest (full gates ~35 → ~8
+  minutes); and `release.ps1` bumps
+  the version, closes the Unreleased section, runs the quick gates, and
+  creates a signed commit and tag without pushing.
+- **`scripts/smoke.ps1`, a bounded live smoke run.** It builds the debug
+  desktop, runs it for 1-3 minutes against a throwaway data dir under
+  `target/smoke/` (never the real database), closes the window gracefully and
+  force-stops only as a last resort, prints one `shutdown:` line, and ends with
+  the `live-report.ps1` per-source table. The run skill's headless recipe now
+  points to it, uses a throwaway data dir, and stops the app gracefully.
 
 ### Changed
 
+- **A slow source no longer holds up the others.** The desktop ingest worker
+  used to await each source's fetch inline, so a 45 s GDELT request or a
+  stalled Telegram connection delayed every other due source and every
+  pause, Settings switch, Fetch now, or shutdown behind it. Each source now
+  runs its cycle on its own, with at most one fetch per source in flight.
+  Pausing or switching a source off starts nothing new and lets a fetch
+  already running finish — its data is kept, but it is not rescheduled —
+  and closing the app no longer waits for a fetch at all.
+- Ingest deduplication now looks up only the incoming batch's ids instead of
+  reading every stored event id on each ingest, so ingest cost no longer grows
+  with the size of the local store.
+- Documentation cleanup: the GKG/GEO spike write-up `docs/GDELT_GEO_GKG.md` is
+  replaced by the shorter decision record
+  [docs/adr/0002-gdelt-gkg-over-geo.md](docs/adr/0002-gdelt-gkg-over-geo.md)
+  (the raw spike captures stay in `crates/source-gdelt/tests/data/spike-a2/`),
+  and the closed M9 and Telegram-coverage sections of `docs/ROADMAP.md` are cut
+  down to what is still open.
 - The desktop's top-bar navigation is now a left sidebar: **Map**, **Timeline**,
   **Daily Events**, **Media**, **Settings**, and **About** are each one click
   away. **Timeline** is a full-page copy of the map's time-window strip (the
@@ -98,9 +157,206 @@ project with no published crate API to stabilize against.
   immediate-mode egui with no textures, so the per-frame cost stays at the
   handful of painter calls the layout was already making. The two-section
   separation, record counts, and generated-by framing are unchanged.
+- **Wikipedia current events are placed more accurately.** Each item's
+  country is chosen from weighted evidence instead of the first country
+  named: where the sentence says it happened ("in Gomel, Belarus", "off
+  Djibouti") outranks the parties it names, nationality words such as
+  "Indonesian" count, and countries common to the item's topics count most.
+  A tie is left unplaced rather than guessed, and places the bundled map
+  cannot shade (Gibraltar, Dominica, Hong Kong, Bahrain, Cape Verde, …) are
+  recognised and left unplaced instead of pinned to a neighbour they mention.
+  A 41-day replay (560 items) places 541, up from 538, and fixes cases such as
+  a Brazilian reserve shading Bolivia.
+- Source cadences and failure backoff are now covered by deterministic
+  fake-clock tests in the desktop ingest worker (crime firing at start and
+  every 12 h, retries inside a cadence, success resetting backoff, a failing
+  source not starving the others), replacing the planned 12-hour soak run.
+- Dependencies: the eframe/egui family moved 0.36.1 → 0.36.2 (ecolor, eframe,
+  egui, egui-wgpu, egui-winit, egui_glow, emath, epaint,
+  epaint_default_fonts); wgpu stays on 30.0.0. This redoes Dependabot #14 as
+  a lockfile-only change without its unrelated dependency-edge churn.
+
+### Removed
+
+- **ACLED is no longer part of the desktop.** The desktop no longer builds, polls, or asks for ACLED credentials; UCDP GED and Wikipedia current events cover conflict data instead. ACLED stays available to the service worker (`workers/acled-live`).
+- The unused `fixtures/regions_sample.geojson` (no code read it).
+- **The Media page no longer searches Bluesky.** Bluesky closed keyless post search on 2026-09-07, so that leg could only report a login error. The page now searches GDELT and, when a Telegram session is configured, Telegram; Settings drops the "Bluesky (Media page video lookup)" row. Bluesky aggregate chatter on the map is unchanged.
 
 ### Fixed
 
+- **`scripts/live-report.ps1` no longer hides sources that never ran.** It
+  used to list only sources with a cycle line, ignore init failures, and
+  always exit 0. Every desktop source now gets a row with a State
+  (`ok`, `partial`, `failed`, `off`, `init-failed`, `no-cycle`), the desktop
+  logs "live source off" when UCDP or Telegram is built but not configured,
+  the Span comes from timestamped lines only, and the exit code is the number
+  of init-failed or failed sources (at least 1 when the log has no ingest
+  cycle at all).
+- **Starting a second copy no longer fails silently or wipes the log.** The
+  database allows one running copy, and a second launch used to exit with
+  nothing on screen after truncating the running copy's `desktop.log`. Its
+  window now says "Live Earth Signals is already running" with a Close
+  button, and the log is appended to (rotated to `desktop.prev.log` past
+  8 MB).
+
+- **Source status no longer hides partial or total failure.** Telegram used to
+  read "online" even when every channel failed; a sweep that reads no channel
+  now marks the source degraded and is retried no sooner than its 15-minute
+  cadence (then 30 minutes, then hourly, in the desktop and the worker), so a
+  flood wait or stalled connection is not hammered. City crime, Wikipedia, and
+  Telegram mark a cycle where only some cities, days, or channels answered as
+  partial, for example "online · 9 records this cycle · partial: 1/4 cities
+  failed", in the same form GDELT already used; the Settings badge for any
+  partial source reads "partial — some requests failed", and
+  `scripts/live-report.ps1` counts these partial cycles. Bluesky and Telegram status
+  lines count "rollups" rather than "records", since they publish aggregate
+  counts, not posts.
+- **Missing basemap tiles fill in after a rate limit or a failed fetch.**
+  After a GIBS 429 cooldown or a per-tile retry delay, the tile worker used to
+  sit idle until the next pan, so gaps in the imagery stayed until the map
+  moved. It now wakes when the backoff ends and fetches them, and it forgets
+  retry delays for tiles that have left the view.
+- **Fetch now and resuming live updates honor a server's Retry-After.**
+  Both used to schedule every source immediately, so a source that had just
+  been rate-limited (HTTP 429 with `Retry-After`) was asked again at once.
+  Pausing resets the exponential backoff, and Fetch now and switching a
+  source back on in Settings only bring its next run forward; none of them
+  cancels a standing server `Retry-After`. Until it passes, the source waits,
+  shows as degraded, and reads "rate-limited by the server — waiting out its
+  Retry-After" beside the usual next-fetch countdown. A successful or
+  otherwise-failed cycle clears it.
+- **Batches that add nothing no longer refresh the whole map.** A source
+  re-fetch whose events were all already stored used to re-run the extent,
+  failure-log, theme, and timeline-histogram queries and then requery the
+  map. Now only a batch that inserts or prunes events does that; a
+  failures-only batch refreshes just the ingest log, and an auto-following
+  window still moves with the clock.
+- **Superseded map queries no longer queue up behind each other.** Dragging
+  the time window, changing filters, or clicking through cells used to leave
+  every superseded query queued on the single storage thread, where each one
+  still ran to completion before the latest answer, an incoming batch, or
+  window close could be handled. A read whose answer the app has already
+  replaced is now skipped unrun, and closing the window skips any reads still
+  queued. Writes (ingest batches, coverage records, the Daily Events cache)
+  always run.
+- **Dragging the minimum-confidence slider no longer writes settings every
+  frame.** Each frame of a drag saved the filters to `settings.sqlite` on the
+  UI thread, with a disk sync each time. Filter changes are now saved once
+  the mouse button is released and at most every half second while typing,
+  and any change still unsaved is written when the window closes. The
+  settings file also uses SQLite's write-ahead log, so each save is a cheap
+  append.
+- **Pausing live updates or switching Bluesky off no longer freezes ingest
+  while the firehose is reconnecting.** Stopping the stream waited for an
+  in-progress Jetstream connect, which on a poor network took about 21 s for
+  an unanswered connect and had no limit if the TLS or WebSocket handshake
+  stalled; every other source waited behind it. The connect now stops as soon
+  as it is asked to, and a connect that takes longer than 15 s counts as a
+  failed attempt and is retried with backoff.
+- **Scrubbing or playing the timeline with a theme selected no longer
+  stalls the map.** Each window change re-read and re-scored every stored
+  event on the storage thread, so the heatmap lagged and other storage
+  replies (inspector, ingest, ledger) queued behind it. The theme's scoring
+  is now kept until the theme set changes or new rows arrive, a window
+  change only trims it, and a recompute reads only rows that carry a
+  selected theme.
+
+- **A slow or rate-limited Telegram sweep no longer holds the other feeds
+  for tens of minutes.** The sweep ran on the shared ingest thread with no
+  deadline, and the MTProto client slept through any server flood wait up to
+  60 s, so one bad cycle over 20 channels could hold every source and the
+  pause/shutdown controls for tens of minutes. Each channel's read is now cut
+  off after 20 s (messages already read stay counted once and advance the
+  channel's mark), and the first read that times out ends that sweep: the
+  channels not yet read wait for the next cycle, which starts just past the
+  one that stalled. Once connected, a stalled Telegram connection therefore
+  costs about 20 s per 15-minute cycle; the initial connect and
+  authorization check are not yet bounded. Flood waits longer than 5 s fail
+  that channel instead of sleeping, and channel usernames are resolved once
+  per session instead of on every sweep — about 1,900 fewer
+  `ResolveUsername` calls a day, which were what triggered the flood waits.
+  The Media page's Telegram search also resolves each channel only once per
+  session, in its own cache.
+- **`release.ps1` no longer aborts after bumping the version.** It ran
+  `cargo update ... 2>$null` under `$ErrorActionPreference = 'Stop'`, and
+  Windows PowerShell 5.1 turns cargo's normal stderr progress into a
+  terminating error once stderr is redirected, so a release stopped with
+  Cargo.toml bumped and Cargo.lock and CHANGELOG.md untouched. The update now
+  redirects inside `cmd /c`, checks the exit code, and falls back to an online
+  update. Both edits are computed before either file is written; `-DryRun`
+  prints the planned version line, CHANGELOG heading and footer links; and
+  any failure after the first write prints the restore command
+  (`git checkout HEAD -- Cargo.toml Cargo.lock CHANGELOG.md`).
+- **`status.ps1` reports the real gate count and flags stale results.**
+  On Windows PowerShell 5.1, `gates.ps1` re-read `target/gates/summary.json`
+  as one nested object and wrapped the old results one level deeper on every
+  run, so `status.ps1` counted a phantom seventh step and hid an old `fmt`
+  failure inside it. The summary is now a flat list (an old file repairs
+  itself on the next run), and each step records when and on which tree it
+  ran; `status.ps1` counts each step once, shows the oldest result's age, and
+  names steps run on a different tree, e.g. "matrix stale
+  (957d4ff+dirty:1a2b3c4, 3d ago)"; a dirty tree's label carries its
+  fingerprint, so two different dirty trees on one commit read differently.
+- **`status.ps1` lists open PRs, issues, and the last CI run again.** On
+  Windows PowerShell 5.1 each list printed as "#System.Object[]
+  System.Object[]" because the whole JSON array was formatted as one item.
+  Each item now gets its own line, an empty list prints "none", and a failed
+  `gh` call (offline, signed out) prints "gh unavailable".
+- **`cleanup.ps1 -Remote` no longer deletes every Dependabot branch when `gh`
+  fails.** A missing, signed-out, or offline `gh` gave an empty open-PR list,
+  so each `origin/dependabot/*` branch looked PR-less and was deleted. A
+  failed `gh pr list` or fetch now skips remote cleanup. `-DryRun` no longer
+  prunes worktrees or fetches; branches checked out in a kept worktree are
+  not deleted; a worktree with no commits beyond main is kept unless
+  `-IncludeEmpty` is given; and the exit code counts failed commands.
+- **The app goes idle in the background when spike halos are on screen.**
+  The halo pulse now animates only while the window is focused and not
+  minimized, at 10 frames a second; otherwise the rings sit still and the
+  app stops repainting. A window covered by another app goes still because
+  it lost focus (Windows does not report a covered window separately).
+  Before, any halo kept the whole UI redrawing 20 times a second while the
+  app sat untouched.
+- **Map frames no longer copy cached layer geometry.** The basemap, heatmap,
+  alert, marker, and tile layers keep their cached meshes shared and hand the
+  painter a reference each frame. Before, every redraw (hover, halo pulse,
+  panel updates) deep-copied all of those vertices even when the map had not
+  moved.
+- **Pausing live updates or switching a source off takes effect after the
+  current fetch.** The ingest worker now always handles a pause, a source
+  switch, or shutdown before it starts another source's fetch. Before, right
+  after startup, a resume, or Fetch now, the request could wait behind
+  several due sources' full fetches, which took minutes on a slow network.
+- **GDELT DOC articles from an unrecognised publisher country are kept.**
+  About one DOC article in ten (9.6% of a real sample) named a
+  `sourcecountry` the country table did not know and was discarded as a
+  normalization failure. It is now stored as media attention with no
+  location (`LocationPrecision::Unlocated`): it counts in the Daily Events
+  attention totals and outlets, but is never drawn as a point, never shades
+  a region, and is never listed as a place. The unknown names are logged once
+  per fetch so the country table can be extended. A database written by this
+  version cannot be rescored by an older build, which rejects the new
+  `unlocated` precision value.
+
+- **GDELT Events and GKG no longer fail most cycles with "404 Not Found".**
+  Dump files are now downloaded from Cloud Storage
+  (`storage.googleapis.com/data.gdeltproject.org`) instead of
+  `data.gdeltproject.org`, whose edge cache can keep answering 404 for up to
+  an hour for a file that is already published. If the file named in
+  `lastupdate.txt` is still missing, the newest published window from up to
+  four earlier slots is used and recorded as that window.
+- **GDELT article search (DOC) no longer times out requests that would have
+  succeeded.** Its TLS handshake takes about 9-10 s, and the 10 s connect
+  timeout covered TCP and TLS together. The GDELT and Media clients now allow
+  20 s to connect. The GDELT status line also keeps the error's cause (for
+  example `client error (Connect): operation timed out`) instead of stopping
+  at "error sending request", and says "records fetched" rather than "new
+  records", because a re-read dump is deduplicated by storage.
+  `scripts/live-report.ps1` now counts partial GDELT cycles (DOC failed,
+  Events succeeded) instead of reporting them as clean.
+- A server `Retry-After: 0` can no longer keep a source permanently due.
+  Every scheduled ingest wait now has a 5 s minimum; before, such a source
+  tied up the single-threaded ingest loop in its rate limiter and delayed
+  every other source.
 - Country labels are now placed at Natural Earth's hand-placed `LABEL_X`/
   `LABEL_Y` anchors instead of the raw geometric centroid, which lands in the
   ocean for multi-part countries (USA + Alaska/Hawaii, Norway + Svalbard,
@@ -113,10 +369,6 @@ project with no published crate API to stabilize against.
   `load_url`, `load_html`) are now logged instead of dropped, and an HLS
   (`.m3u8`) result renders a visible "open in browser" note instead of a dead
   `<video>` that WebView2 cannot decode.
-- The Media page's Bluesky leg now names the closure of keyless post search
-  ("Bluesky now requires a login for post search…") instead of printing the
-  raw HTML `403 — Request forbidden by administrative rules` page Bluesky now
-  returns for `searchPosts` on both public hosts (live-verified 2026-09-07).
 
 ### Security
 
@@ -129,7 +381,11 @@ project with no published crate API to stabilize against.
   patched release and are now ignored, each justified in `deny.toml`:
   chrono (RUSTSEC-2026-0543) and the Linux-only zvariant/zbus_names
   accessibility crates (RUSTSEC-2026-0370/0371/0372). eframe/egui/wgpu and
-  the grammers stack are unchanged.
+  the grammers stack were not part of this sweep (the egui patch bump is
+  under Changed).
+- `serde_json` 1.0.150 → 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  and RUSTSEC-2026-0659. `owned_ttf_parser` 0.25.3 and `pin-project-lite`
+  0.2.19 replace versions yanked upstream (cargo-deny).
 
 ## [0.9.0] — 2026-09-02 — M9: Truth — the signal contract
 
@@ -137,7 +393,7 @@ M9 turns product rule 1 into a machine-checked contract
 ([docs/SIGNAL_MODEL.md](docs/SIGNAL_MODEL.md)): aggregate chatter becomes its
 own signal family, NOAA alerts leave the unrest score, attention rows carry a
 `LocationRole`, and the A2 spike settles GKG 2.1 as GDELT's spatial
-replacement ([docs/GDELT_GEO_GKG.md](docs/GDELT_GEO_GKG.md)). Item-by-item
+replacement ([docs/adr/0002-gdelt-gkg-over-geo.md](docs/adr/0002-gdelt-gkg-over-geo.md)). Item-by-item
 state is recorded in
 [docs/ROADMAP.md](docs/ROADMAP.md#m9-truth--the-signal-contract).
 
@@ -214,7 +470,7 @@ state is recorded in
   are server-side load shedding rather than rate limiting — six of eight
   requests spaced 20 s apart were rejected — so backfill cost cannot be
   modelled as "N requests x 5 s". Details in
-  [docs/GDELT_GEO_GKG.md](docs/GDELT_GEO_GKG.md) and
+  [docs/adr/0002-gdelt-gkg-over-geo.md](docs/adr/0002-gdelt-gkg-over-geo.md) and
   [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md).
 - **Aggregate chatter is no longer stored as media attention.** Bluesky and
   Telegram rollups were normalized as `EventKind::NewsAttention` with post
@@ -473,6 +729,25 @@ state is recorded in
   command list is now canonical in `docs/DEVELOPMENT.md`; README and
   CONTRIBUTING link to it instead of restating a drifted copy.
 - `workspace.package.version` bumped from 0.6.0 to 0.7.0.
+- The desktop default feature set now includes ACLED, NOAA, IODA, Bluesky,
+  Telegram, Gemini-backed Daily Events, on-demand media search, and the
+  Windows video-embed path. Credentials still gate ACLED, Telegram, and
+  digest generation at runtime.
+- Desktop runtime is live-data-only: live polling defaults on, ACLED/NOAA are
+  default features, `.env` is loaded automatically, and synthetic fixtures are
+  retained solely as test assets.
+- Startup removes legacy `source=fixtures` rows and rebuilds derived buckets
+  while preserving live records; an empty database now waits for live data.
+- Source status distinguishes partial GDELT success, abbreviates request
+  errors, reports last-ingest inserts/duplicates accurately, resets fixture-era
+  theme filters, and shows unavailable confidence as N/A.
+- End-user documentation now distinguishes shipped live-source capabilities
+  from the planned voluntary on-scene channel system, documents source refresh
+  cadence and evidence classes, and removes the stale synthetic-default claim.
+- Safety policy now explicitly supports consent-based field publishing while
+  requiring publisher-controlled location, delay, provenance, corroboration,
+  and correction states; it continues to prohibit covert tracking and
+  targeting.
 
 ### Fixed
 
@@ -577,29 +852,6 @@ state is recorded in
   centroids resolve via a new `geo_utils::CountryIndex::centroid_by_iso_a2`
   (real Natural Earth geometry, never a hand-typed coordinate table).
 
-### Changed
-
-- The desktop default feature set now includes ACLED, NOAA, IODA, Bluesky,
-  Telegram, Gemini-backed Daily Events, on-demand media search, and the
-  Windows video-embed path. Credentials still gate ACLED, Telegram, and
-  digest generation at runtime.
-
-- Desktop runtime is live-data-only: live polling defaults on, ACLED/NOAA are
-  default features, `.env` is loaded automatically, and synthetic fixtures are
-  retained solely as test assets.
-- Startup removes legacy `source=fixtures` rows and rebuilds derived buckets
-  while preserving live records; an empty database now waits for live data.
-- Source status distinguishes partial GDELT success, abbreviates request
-  errors, reports last-ingest inserts/duplicates accurately, resets fixture-era
-  theme filters, and shows unavailable confidence as N/A.
-- End-user documentation now distinguishes shipped live-source capabilities
-  from the planned voluntary on-scene channel system, documents source refresh
-  cadence and evidence classes, and removes the stale synthetic-default claim.
-- Safety policy now explicitly supports consent-based field publishing while
-  requiring publisher-controlled location, delay, provenance, corroboration,
-  and correction states; it continues to prohibit covert tracking and
-  targeting.
-
 ## [0.6.0] — 2026-07-18 — M6: repo hygiene, CI depth, releases
 
 ### Added
@@ -692,7 +944,4 @@ state is recorded in
 - eframe desktop shell: cached-mesh basemap/heatmap/marker layers, time
   slider, region inspector, E2E pipeline test.
 
-[Unreleased]: https://github.com/arcTanMyAngle/global_unrest/compare/v0.9.0...HEAD
-[0.9.0]: https://github.com/arcTanMyAngle/global_unrest/releases/tag/v0.9.0
-[0.8.0]: https://github.com/arcTanMyAngle/global_unrest/releases/tag/v0.8.0
-[0.7.0]: https://github.com/arcTanMyAngle/global_unrest/releases/tag/v0.7.0
+[Unreleased]: https://github.com/arcTanMyAngle/global_unrest/commits/main

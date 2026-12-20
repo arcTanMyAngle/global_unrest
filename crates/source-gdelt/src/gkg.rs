@@ -2,7 +2,7 @@
 //!
 //! DOC resolves only the *publisher's* country; GKG 2.1 is the dataset that
 //! names the places each article actually mentions (`V2EnhancedLocations`),
-//! with per-mention precision. See `docs/GDELT_GEO_GKG.md` and the A2 finding
+//! with per-mention precision. See `docs/adr/0002-gdelt-gkg-over-geo.md` and the A2 finding
 //! for why this replaces the GEO 2.0 aggregate (which no longer exists).
 //!
 //! Each row is one article; each distinct (article, place) mention becomes one
@@ -14,7 +14,7 @@
 //!
 //! Themes are a property of the article, not of any one place, so every
 //! mention of an article carries the same document-level theme set — no
-//! theme-to-location edge is invented (docs/GDELT_GEO_GKG.md).
+//! theme-to-location edge is invented (docs/adr/0002-gdelt-gkg-over-geo.md).
 //!
 //! Parsing and normalization are pure and offline-testable; only
 //! [`crate::GdeltSource::fetch_gkg`] touches the network.
@@ -52,7 +52,7 @@ pub fn gkg_url(refs: &[events::DumpRef]) -> Option<&str> {
 
 /// The URL of one historical GKG 2.1 15-minute file (English stream),
 /// addressed directly by its window-start timestamp. GKG is static-file
-/// addressed (docs/GDELT_GEO_GKG.md "Historical addressability") — backfill
+/// addressed (docs/adr/0002-gdelt-gkg-over-geo.md "Historical addressability") — backfill
 /// is a file fetch, not a search.
 pub fn window_url(window_start: i64) -> String {
     let dt = DateTime::from_timestamp(window_start, 0).unwrap_or_default();

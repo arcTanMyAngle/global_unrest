@@ -1,7 +1,7 @@
 # A2 spike fixtures — GDELT GEO 2.0 / GKG 2.1
 
 Raw, unmodified evidence captured for the M9 A2 spike. These files back the
-written finding in `docs/GDELT_GEO_GKG.md`. They are **evidence, not test
+written finding in `docs/adr/0002-gdelt-gkg-over-geo.md`. They are **evidence, not test
 inputs**: no parser reads them yet, and nothing in the workspace depends on
 them. Do not reformat, re-indent, or "clean" them — their value is that they
 are byte-for-byte what the upstream service returned.

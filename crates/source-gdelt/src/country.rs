@@ -8,9 +8,10 @@
 //! never renders as a point (docs/DATA_MODEL.md precision contract), which is
 //! why an approximate representative point is sufficient and honest.
 //!
-//! Unknown country names are **not** guessed: normalization fails per record
-//! and the raw payload lands in `ingest_log`. The table is intentionally
-//! extensible — add rows as new source countries appear in the wild.
+//! Unknown country names are **not** guessed: the DOC article is kept at
+//! `LocationPrecision::Unlocated` (no point, no region) and the fetcher logs
+//! the distinct unknown names once per batch at info level. The table is intentionally extensible — add rows as new
+//! source countries appear in the wild.
 
 /// A resolved country: ISO-A3 plus a representative interior point.
 #[derive(Debug, Clone, Copy, PartialEq)]

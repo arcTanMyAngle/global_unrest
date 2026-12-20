@@ -339,3 +339,93 @@ async fn the_reconnect_wait_does_not_hold_the_task_open() {
         started.elapsed()
     );
 }
+
+/// A server that accepts TCP connections and never answers the WebSocket
+/// upgrade - the stalled-handshake case. Each accepted socket is held open
+/// until the client drops it; `abandoned` counts the ones the client gave up.
+async fn serve_silent() -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock jetstream server");
+    let addr = listener.local_addr().expect("mock addr");
+    let connections = Arc::new(AtomicUsize::new(0));
+    let abandoned = Arc::new(AtomicUsize::new(0));
+    let (accepted, gone) = (Arc::clone(&connections), Arc::clone(&abandoned));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            accepted.fetch_add(1, Ordering::SeqCst);
+            let gone = Arc::clone(&gone);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                // Swallow the upgrade request, never reply, and notice when
+                // the client closes its end.
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = stream.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                }
+                gone.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+    });
+    (format!("ws://{addr}/"), connections, abandoned)
+}
+
+#[tokio::test]
+async fn stopping_during_a_stalled_connect_returns_promptly() {
+    let (url, connections, abandoned) = serve_silent().await;
+    let src = BlueskySource::new(chatter::DEFAULT_WINDOW_SECS)
+        .unwrap()
+        .with_endpoint(url);
+
+    src.start_stream();
+    wait_for(Duration::from_secs(5), || {
+        connections.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+
+    // The desktop ingest worker awaits this inline; a stop that waited for
+    // the handshake would park every other source behind it.
+    let started = std::time::Instant::now();
+    let stopped = tokio::time::timeout(Duration::from_secs(2), src.stop_stream())
+        .await
+        .expect("stop_stream waited on the stalled connect");
+    assert!(stopped, "a task was running");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "stopping took {:?}",
+        started.elapsed()
+    );
+    wait_for(Duration::from_secs(5), || {
+        abandoned.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_connect_times_out_and_is_retried() {
+    let (url, connections, abandoned) = serve_silent().await;
+    let src = BlueskySource::new(chatter::DEFAULT_WINDOW_SECS)
+        .unwrap()
+        .with_endpoint(url);
+
+    src.start_stream();
+    // Paused clock: the 15 s connect bound and the 2 s backoff elapse as
+    // soon as the runtime is otherwise idle. Without the bound the first
+    // connect would hang forever and no second attempt would arrive.
+    // A second attempt plus the first socket closed by the client shows the
+    // stalled handshake was abandoned and retried, not left hanging.
+    wait_for(Duration::from_secs(600), || {
+        connections.load(Ordering::SeqCst) >= 2 && abandoned.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    assert!(
+        src.is_streaming(),
+        "a timeout is a failed attempt, not an end"
+    );
+    src.stop_stream().await;
+}

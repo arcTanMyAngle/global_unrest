@@ -47,17 +47,23 @@ const CONCURRENT_FETCHES: usize = 2;
 
 /// GIBS WMTS REST base for the static shaded-relief layer in the `31.25m`
 /// matrix set. Tile order is `{z}/{row}/{col}` (row before column), the
-/// documented GIBS REST pattern (docs/BASEMAP.md §2).
+/// documented GIBS REST pattern (docs/BASEMAP.md §2). Only the live fetcher
+/// (and the URL-shape test) build a URL, so offline builds omit it.
+#[cfg(any(feature = "tiles-live", test))]
 const GIBS_BASE: &str = "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/\
 ASTER_GDEM_Color_Shaded_Relief/default/default/31.25m";
 
 /// The REST URL for one tile: `{base}/{z}/{row}/{col}.jpg`.
+#[cfg(any(feature = "tiles-live", test))]
 fn tile_url(id: TileId) -> String {
     format!("{GIBS_BASE}/{}/{}/{}.jpg", id.level, id.row, id.col)
 }
 
 /// Why a tile fetch failed, with enough structure for the worker to back off
 /// instead of hammering the provider.
+// Offline, the stub fetcher never returns, so nothing constructs these; the
+// worker still matches on them so its body stays free of `cfg` arms.
+#[cfg_attr(not(feature = "tiles-live"), allow(dead_code))]
 pub enum TileError {
     /// The provider asked us to slow down (HTTP 429). `retry_after` is the
     /// provider's own hint, when present and parseable.
@@ -375,7 +381,7 @@ async fn worker(
             }
         }
         if let Some(Ctl::SetVisible(tiles)) = ctl {
-            wanted = dedup(tiles);
+            adopt_wanted(tiles, &mut wanted, &mut retry_after);
         }
 
         // Top up to the concurrency cap from the latest wanted set, skipping
@@ -392,6 +398,12 @@ async fn worker(
                 in_flight.push(Box::pin(fetch_tile(&fetcher, next)));
             }
         }
+
+        // The UI only re-sends the wanted set when it changes, so a tile held
+        // back by the 429 cooldown or its own failure backoff needs a timer of
+        // its own — otherwise, once nothing is in flight, the worker would
+        // park until the next pan and those tiles would never fill.
+        let wake_at = next_wake(now, cooldown_until, &wanted, &in_flight_ids, &retry_after);
 
         tokio::select! {
             biased;
@@ -428,10 +440,48 @@ async fn worker(
             }
             ctl = rx_ctl.recv() => {
                 let Some(Ctl::SetVisible(tiles)) = ctl else { return };
-                wanted = dedup(tiles);
+                adopt_wanted(tiles, &mut wanted, &mut retry_after);
             }
+            // A backoff elapsed: loop back to the top-up step.
+            _ = tokio::time::sleep_until(wake_at.unwrap_or(now)), if wake_at.is_some() => {}
         }
     }
+}
+
+/// Replace the wanted set, and forget per-tile backoffs for tiles that left
+/// it so the map cannot grow without bound over a long session.
+fn adopt_wanted(
+    tiles: Vec<TileId>,
+    wanted: &mut Vec<TileId>,
+    retry_after: &mut HashMap<TileId, tokio::time::Instant>,
+) {
+    *wanted = dedup(tiles);
+    retry_after.retain(|t, _| wanted.contains(t));
+}
+
+/// When the worker next has a held-back tile to try: the earliest instant a
+/// wanted, not-in-flight tile clears both the global 429 cooldown and its own
+/// failure backoff. `None` when the fetch slots are full (a completion wakes
+/// the worker), when nothing is waiting, or when a tile is already eligible.
+fn next_wake(
+    now: tokio::time::Instant,
+    cooldown_until: Option<tokio::time::Instant>,
+    wanted: &[TileId],
+    in_flight_ids: &std::collections::HashSet<TileId>,
+    retry_after: &HashMap<TileId, tokio::time::Instant>,
+) -> Option<tokio::time::Instant> {
+    if in_flight_ids.len() >= CONCURRENT_FETCHES {
+        return None;
+    }
+    wanted
+        .iter()
+        .filter(|t| !in_flight_ids.contains(t))
+        .map(|t| {
+            let tile_ready = retry_after.get(t).copied().unwrap_or(now);
+            cooldown_until.map_or(tile_ready, |c| c.max(tile_ready))
+        })
+        .min()
+        .filter(|at| *at > now)
 }
 
 async fn fetch_tile(
@@ -497,6 +547,73 @@ ASTER_GDEM_Color_Shaded_Relief/default/default/31.25m/3/2/7.jpg"
             cooldown_for(1, Some(Duration::from_secs(999))),
             COOLDOWN_MAX
         );
+    }
+
+    fn tile(col: u32) -> TileId {
+        TileId {
+            level: 2,
+            col,
+            row: 0,
+        }
+    }
+
+    #[test]
+    fn next_wake_covers_cooldown_and_per_tile_backoff() {
+        use std::collections::HashSet;
+        use tokio::time::Instant;
+
+        let now = Instant::now();
+        let wanted = vec![tile(0), tile(1)];
+        let idle = HashSet::new();
+        let mut backoff = HashMap::new();
+
+        // Nothing held back: no timer needed.
+        assert_eq!(next_wake(now, None, &wanted, &idle, &backoff), None);
+
+        // A 429 cooldown with nothing in flight must still wake the worker
+        // when it ends, not park until the next pan.
+        let cool = now + Duration::from_secs(4);
+        assert_eq!(
+            next_wake(now, Some(cool), &wanted, &idle, &backoff),
+            Some(cool)
+        );
+
+        // Per-tile failure backoffs: the earliest one wins.
+        backoff.insert(tile(0), now + Duration::from_secs(10));
+        backoff.insert(tile(1), now + Duration::from_secs(7));
+        assert_eq!(
+            next_wake(now, None, &wanted, &idle, &backoff),
+            Some(now + Duration::from_secs(7))
+        );
+        // A tile cannot go before the global cooldown either.
+        let long_cool = now + Duration::from_secs(30);
+        assert_eq!(
+            next_wake(now, Some(long_cool), &wanted, &idle, &backoff),
+            Some(long_cool)
+        );
+
+        // A tile already in flight is not a candidate.
+        let one_in_flight: HashSet<TileId> = [tile(1)].into_iter().collect();
+        assert_eq!(
+            next_wake(now, None, &wanted, &one_in_flight, &backoff),
+            Some(now + Duration::from_secs(10))
+        );
+
+        // Full fetch slots: a completion wakes the worker, no timer.
+        let full: HashSet<TileId> = (0..CONCURRENT_FETCHES as u32).map(tile).collect();
+        assert_eq!(next_wake(now, Some(cool), &wanted, &full, &backoff), None);
+    }
+
+    #[test]
+    fn adopting_a_wanted_set_prunes_stale_backoffs() {
+        let now = tokio::time::Instant::now();
+        let mut wanted = Vec::new();
+        let mut backoff = HashMap::new();
+        backoff.insert(tile(0), now);
+        backoff.insert(tile(1), now);
+        adopt_wanted(vec![tile(1), tile(2), tile(1)], &mut wanted, &mut backoff);
+        assert_eq!(wanted, vec![tile(1), tile(2)]);
+        assert_eq!(backoff.keys().copied().collect::<Vec<_>>(), vec![tile(1)]);
     }
 
     #[test]

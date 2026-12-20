@@ -1,6 +1,6 @@
 //! `live`-feature integration tests against a local mock UCDP server:
-//! token-header auth, the single-page read, 401/403 auth errors, and 429
-//! mapping. No real network, no credentials — run with
+//! token-header auth, version-sliced paged reads, unpublished candidate
+//! versions, 401/403 auth errors, and 429 mapping. No real network, no credentials — run with
 //! `cargo test -p source-ucdp --features live`.
 #![cfg(feature = "live")]
 
@@ -129,17 +129,20 @@ fn window() -> TimeWindow {
 fn source_against(base: &str) -> UcdpSource {
     UcdpSource::new("token-abc")
         .unwrap()
-        .with_read_url(format!("{base}/api/gedevents/26.1"))
+        .with_read_url(format!("{base}/api/gedevents"))
 }
 
 #[tokio::test]
-async fn fetches_one_page_with_the_token_header() {
+async fn reads_the_months_candidate_release_with_the_token_header() {
     let base = serve(move |target, req| {
         assert!(
             req.contains("x-ucdp-access-token: token-abc"),
             "read must carry the token header: {req}"
         );
-        assert!(target.starts_with("GET /api/gedevents/26.1?"), "{target}");
+        // A March 2026 window lies past the annual release, so it must read
+        // March's candidate — reading only the annual is the bug that left
+        // every 2026 conflict (Myanmar included) off the map.
+        assert!(target.starts_with("GET /api/gedevents/26.0.3?"), "{target}");
         http_json(
             "200 OK",
             "",
@@ -220,13 +223,63 @@ async fn rate_limit_maps_to_rate_limited_with_retry_after() {
 #[test]
 fn read_url_covers_the_window_inclusively() {
     let src = UcdpSource::new("token-abc").unwrap();
-    let url = src.read_url_for(window()).unwrap();
+    let slices = UcdpSource::slices_for(window());
+    assert_eq!(slices.len(), 1);
+    let url = src.read_url_for(&slices[0], 0).unwrap();
+    assert!(url.path().ends_with("/api/gedevents/26.0.3"), "{url}");
     let q = url.query().unwrap();
     // Half-open [Mar 1, Mar 15) → inclusive StartDate..EndDate Mar 1 .. Mar 14.
     assert!(q.contains("StartDate=2026-03-01"), "{q}");
     assert!(q.contains("EndDate=2026-03-14"), "{q}");
     assert!(q.contains("pagesize=1000"), "{q}");
     assert!(q.contains("page=0"), "{q}");
+}
+
+#[tokio::test]
+async fn an_unpublished_candidate_is_empty_not_an_error() {
+    let base = serve(move |_target, _req| http_json("404 Not Found", "", "{}")).await;
+    let raws = source_against(&base)
+        .fetch(window(), &SourceFilters::default())
+        .await
+        .unwrap();
+    assert!(raws.is_empty());
+}
+
+#[tokio::test]
+async fn a_failing_annual_release_is_still_an_error() {
+    let base = serve(move |_target, _req| http_json("500 Internal Server Error", "", "{}")).await;
+    let w = TimeWindow::new(
+        chrono::DateTime::parse_from_rfc3339("2025-06-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        chrono::DateTime::parse_from_rfc3339("2025-06-10T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+    );
+    let err = source_against(&base)
+        .fetch(w, &SourceFilters::default())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("500"), "{err}");
+}
+
+#[tokio::test]
+async fn pages_until_the_total_count_is_reached() {
+    let base = serve(move |target, _req| {
+        let page = if target.contains("page=0") { 0 } else { 1 };
+        assert!(!target.contains("page=2"), "read past TotalCount: {target}");
+        let ids: &[&str] = if page == 0 { &["1", "2"] } else { &["3"] };
+        let feats: Vec<Value> = ids.iter().map(|i| feature(i)).collect();
+        let body = json!({"TotalCount": 3, "Page": page, "PageSize": 2, "Result": feats});
+        http_json("200 OK", "", &body.to_string())
+    })
+    .await;
+    let raws = source_against(&base)
+        .with_page_limit(2)
+        .fetch(window(), &SourceFilters::default())
+        .await
+        .unwrap();
+    assert_eq!(raws.len(), 3);
 }
 
 #[test]

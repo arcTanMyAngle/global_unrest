@@ -27,8 +27,12 @@ pub const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
 /// GDELT feeds refresh every 15 minutes; the online loop polls on this cadence.
 pub const FEED_INTERVAL_SECS: i64 = 15 * 60;
 
-/// Data usually lands a little after each 15-minute boundary; poll this many
-/// seconds past the boundary so the freshest dump is available.
+/// Poll this many seconds past each 15-minute boundary. Measured 2026-12-19:
+/// the dump stamped `T` is uploaded about 12 minutes *before* `T`, and the
+/// next one lands 3-4 minutes after the boundary, so a +90 s poll reads the
+/// dump for the boundary just passed: every window arrives exactly once, about
+/// 13 minutes stale. The first cycle after startup often re-reads the dump the
+/// startup fetch already stored (storage dedups it).
 pub const FEED_LAG_SECS: i64 = 90;
 
 /// Fraction of the delay added as (deterministic) jitter, to avoid aliasing

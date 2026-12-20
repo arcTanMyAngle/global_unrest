@@ -346,13 +346,26 @@ impl MapView {
                 .paint(&painter, &aff, rect.width(), &self.style);
         }
         if inputs.show_spike_halos && !self.spike_halos.is_empty() {
-            let time_secs = ui.input(|i| i.time);
-            self.spike_halos
-                .paint(&painter, &aff, rect.width(), &self.style, time_secs);
-            // Keep the pulse animating; bounded to a slow tick and only
-            // while halos are actually shown.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
+            // Animate the pulse only while someone can see it: an unfocused,
+            // minimized or occluded window gets still rings and no repaint
+            // request, so the app can go idle. Focus changes repaint on
+            // their own, which restarts the pulse.
+            let (time_secs, focused, hidden) = ui.input(|i| {
+                let vp = i.viewport();
+                let hidden = vp.minimized.unwrap_or(false) || vp.occluded.unwrap_or(false);
+                (i.time, i.focused, hidden)
+            });
+            let next = renderer::halo_repaint_interval(focused, hidden);
+            self.spike_halos.paint(
+                &painter,
+                &aff,
+                rect.width(),
+                &self.style,
+                next.map(|_| time_secs),
+            );
+            if let Some(after) = next {
+                ui.ctx().request_repaint_after(after);
+            }
         }
         // Focus dimming covers the data layers but not the labels or the
         // selection outline, so the region being focused on stays legible.

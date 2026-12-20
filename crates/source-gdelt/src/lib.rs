@@ -31,7 +31,30 @@ pub use doc::DocQuery;
 pub const DOC_ENDPOINT: &str = "https://api.gdeltproject.org/api/v2/doc/doc";
 
 /// Pointer to the current 15-minute Events dump (`<size> <md5> <url>` lines).
-pub const EVENTS_LASTUPDATE_URL: &str = "http://data.gdeltproject.org/gdeltv2/lastupdate.txt";
+/// HTTPS directly: the `http://` form only answers a 301 to it. Served
+/// `private, max-age=0`, so it is always fresh — unlike the files it names
+/// (see [`GCS_ORIGIN`]).
+pub const EVENTS_LASTUPDATE_URL: &str = "https://data.gdeltproject.org/gdeltv2/lastupdate.txt";
+
+/// The URL prefixes under which `lastupdate.txt` names dump files.
+pub const DUMP_PUBLISHED_PREFIXES: [&str; 2] = [
+    "http://data.gdeltproject.org/",
+    "https://data.gdeltproject.org/",
+];
+
+/// The same public bucket read through the Cloud Storage XML endpoint, which
+/// dump files are fetched from instead of `data.gdeltproject.org`.
+///
+/// `data.gdeltproject.org` is the bucket's website endpoint behind Google's
+/// edge cache, and it caches a **404** for `public, max-age=3600`. GDELT
+/// rewrites `lastupdate.txt` (itself uncached) within minutes of uploading a
+/// window, and any client anywhere that asks for a dump before it lands
+/// poisons that edge for up to an hour: the file is on the bucket, yet this
+/// host keeps answering `404 Not Found` (observed live: 22 of 29 Events
+/// cycles failed this way while the origin served every file). The XML
+/// endpoint caches only successes and answers a missing object with
+/// `private, max-age=0`. Same objects, same bytes, same ETag (the MD5).
+pub const GCS_ORIGIN: &str = "https://storage.googleapis.com/data.gdeltproject.org/";
 
 /// Seconds in one GDELT 15-minute dump window.
 pub const DUMP_WINDOW_SECS: i64 = 15 * 60;
@@ -40,6 +63,10 @@ pub const DUMP_WINDOW_SECS: i64 = 15 * 60;
 /// A4). Bump when a leg's output shape changes in a way that would make
 /// previously recorded coverage misleading (new columns, changed semantics),
 /// not on every release.
+///
+/// Not bumped for M9.1 A3 (DOC now keeps unknown-country articles unlocated
+/// instead of dropping them): only the GKG backfill reads the ledger, the
+/// constant is shared by all legs, and a bump would force a GKG re-backfill.
 pub const COVERAGE_ADAPTER_VERSION: &str = "1";
 
 /// The coverage-ledger `provider` strings for the three GDELT legs. One
@@ -63,7 +90,8 @@ pub fn config_hash(parts: &[&str]) -> String {
 /// One fetched 15-minute dump: the normalized rows plus the coverage window
 /// they came from and the transport's ETag (the object MD5 for GDELT dumps).
 /// The ETag lets the ledger verify a window's identity without re-parsing it
-/// (docs/GDELT_GEO_GKG.md).
+/// (docs/adr/0002-gdelt-gkg-over-geo.md).
+#[derive(Debug)]
 pub struct DumpFetch {
     pub rows: Vec<RawRecord>,
     /// Epoch seconds of the 15-minute window start (inclusive).
@@ -72,6 +100,26 @@ pub struct DumpFetch {
     pub window_end: i64,
     /// The object ETag when the transport provided one.
     pub etag: Option<String>,
+}
+
+/// The newest published dump of one kind, unzipped, before its rows are
+/// typed: the shared middle of [`GdeltSource::fetch_events`] and
+/// [`GdeltSource::fetch_gkg`].
+struct LatestDump {
+    csv: String,
+    window_start: i64,
+    etag: Option<String>,
+}
+
+impl LatestDump {
+    fn into_fetch(self, rows: Vec<RawRecord>) -> DumpFetch {
+        DumpFetch {
+            rows,
+            window_start: self.window_start,
+            window_end: self.window_start + DUMP_WINDOW_SECS,
+            etag: self.etag,
+        }
+    }
 }
 
 /// A broad civic-attention default query. Callers can override it; theme
@@ -106,6 +154,9 @@ pub struct GdeltSource {
     http: reqwest::Client,
     doc_endpoint: String,
     events_lastupdate_url: String,
+    /// Dump-URL prefixes rewritten to `dump_origin` before fetching.
+    dump_published_prefixes: Vec<String>,
+    dump_origin: String,
     query: String,
     themes: Vec<String>,
     max_records: u32,
@@ -118,7 +169,10 @@ impl GdeltSource {
         let http = reqwest::Client::builder()
             .user_agent(concat!("live-earth-signals/", env!("CARGO_PKG_VERSION")))
             // Bound stalls so a dead network degrades promptly instead of hanging.
-            .connect_timeout(std::time::Duration::from_secs(10))
+            // reqwest's connect timeout covers TCP *and* the TLS handshake, and
+            // api.gdeltproject.org's handshake measured 8.5-9.8 s: a 10 s budget
+            // failed requests that would have succeeded (ENGINEERING_NOTES).
+            .connect_timeout(std::time::Duration::from_secs(20))
             .timeout(std::time::Duration::from_secs(45))
             .build()
             .map_err(|e| SourceError::Other(format!("building http client: {e}")))?;
@@ -126,6 +180,8 @@ impl GdeltSource {
             http,
             doc_endpoint: DOC_ENDPOINT.to_owned(),
             events_lastupdate_url: EVENTS_LASTUPDATE_URL.to_owned(),
+            dump_published_prefixes: DUMP_PUBLISHED_PREFIXES.map(str::to_owned).to_vec(),
+            dump_origin: GCS_ORIGIN.to_owned(),
             query: DEFAULT_QUERY.to_owned(),
             themes: Vec::new(),
             max_records: doc::MAX_RECORDS,
@@ -152,94 +208,123 @@ impl GdeltSource {
         self
     }
 
+    /// Override where dump files are fetched from: a dump URL beginning with
+    /// `published_prefix` is fetched from `origin` + the rest instead (the
+    /// default maps `data.gdeltproject.org` to [`GCS_ORIGIN`]; tests point
+    /// both at a local server).
+    pub fn with_dump_origin(
+        mut self,
+        published_prefix: impl Into<String>,
+        origin: impl Into<String>,
+    ) -> Self {
+        self.dump_published_prefixes = vec![published_prefix.into()];
+        self.dump_origin = origin.into();
+        self
+    }
+
     /// Cap the records requested per DOC call (clamped to `1..=MAX_RECORDS`).
     pub fn with_max_records(mut self, max: u32) -> Self {
         self.max_records = max;
         self
     }
 
-    /// Fetch the current 15-minute Events dump: read `lastupdate.txt`, pull the
-    /// `export.CSV.zip`, unzip it, and hand back one [`RawRecord::GdeltEventCsv`]
-    /// per row, with the dump's 15-minute coverage window and ETag. This is the
-    /// discrete-event path, independent of DOC. Backfill of older dumps (by
-    /// timestamped URL) is a scheduler concern; this always fetches the latest
-    /// published file.
+    /// Fetch the newest published 15-minute Events dump: read
+    /// `lastupdate.txt`, pull the `export.CSV.zip` it names, unzip it, and hand
+    /// back one [`RawRecord::GdeltEventCsv`] per row, with the dump's 15-minute
+    /// coverage window and ETag. This is the discrete-event path, independent
+    /// of DOC. When the named file is not published yet (GDELT rewrites
+    /// `lastupdate.txt` before every file of the window has landed), the
+    /// newest of the preceding [`events::MAX_PUBLISH_LAG_WINDOWS`] windows is
+    /// used instead, and the returned window is the one actually fetched.
+    /// Backfill of older dumps is a scheduler concern.
     pub async fn fetch_events(&self) -> Result<DumpFetch, SourceError> {
-        let lastupdate = self.get(&self.events_lastupdate_url).await?;
-        let txt = lastupdate
-            .text()
-            .await
-            .map_err(|e| SourceError::Http(http_detail(&e)))?;
-        let refs = events::parse_lastupdate(&txt)?;
-        let url = events::export_url(&refs)
-            .ok_or_else(|| SourceError::Other("lastupdate.txt has no export dump".into()))?;
-        let window_start = events::window_start(url)?;
-
-        let resp = self.get(url).await?;
-        let etag = header_etag(&resp);
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| SourceError::Http(http_detail(&e)))?;
-        let csv = events::unzip_csv(&bytes)?;
-
-        let rows: Vec<RawRecord> = events::rows(&csv)
+        let fetched = self.fetch_latest_dump("events", events::export_url).await?;
+        let rows: Vec<RawRecord> = events::rows(&fetched.csv)
             .map(|r| RawRecord::GdeltEventCsv(r.to_owned()))
             .collect();
         tracing::info!(records = rows.len(), "gdelt events fetched");
-        Ok(DumpFetch {
-            rows,
-            window_start,
-            window_end: window_start + DUMP_WINDOW_SECS,
-            etag,
-        })
+        Ok(fetched.into_fetch(rows))
     }
 
-    /// Fetch the current 15-minute GKG 2.1 dump: read `lastupdate.txt`, pull
-    /// the `gkg.csv.zip`, unzip it, and hand back one
-    /// [`RawRecord::GdeltGkgCsv`] per row, with the dump's 15-minute coverage
-    /// window and ETag. This is the story-location attention path (M9.1),
-    /// independent of DOC and Events. Like [`fetch_events`](Self::fetch_events),
-    /// always fetches the latest file.
+    /// Fetch the newest published 15-minute GKG 2.1 dump: read
+    /// `lastupdate.txt`, pull the `gkg.csv.zip` it names, unzip it, and hand
+    /// back one [`RawRecord::GdeltGkgCsv`] per row, with the dump's 15-minute
+    /// coverage window and ETag. This is the story-location attention path
+    /// (M9.1), independent of DOC and Events. Falls back to earlier windows
+    /// exactly as [`fetch_events`](Self::fetch_events) does.
     pub async fn fetch_gkg(&self) -> Result<DumpFetch, SourceError> {
+        let fetched = self.fetch_latest_dump("gkg", gkg::gkg_url).await?;
+        let rows: Vec<RawRecord> = events::rows(&fetched.csv)
+            .map(|r| RawRecord::GdeltGkgCsv(r.to_owned()))
+            .collect();
+        tracing::info!(records = rows.len(), "gdelt gkg fetched");
+        Ok(fetched.into_fetch(rows))
+    }
+
+    /// Read `lastupdate.txt`, pick one dump kind's URL with `select`, and
+    /// fetch the newest *published* file of that kind: the named window, or
+    /// failing a `404`, each preceding window in turn up to
+    /// [`events::MAX_PUBLISH_LAG_WINDOWS`]. Only `404` means "not published
+    /// yet"; any other failure (429, 5xx, transport) is returned at once so
+    /// the scheduler backs off instead of this walking the archive.
+    async fn fetch_latest_dump(
+        &self,
+        kind: &'static str,
+        select: fn(&[events::DumpRef]) -> Option<&str>,
+    ) -> Result<LatestDump, SourceError> {
         let lastupdate = self.get(&self.events_lastupdate_url).await?;
         let txt = lastupdate
             .text()
             .await
             .map_err(|e| SourceError::Http(http_detail(&e)))?;
         let refs = events::parse_lastupdate(&txt)?;
-        let url = gkg::gkg_url(&refs)
-            .ok_or_else(|| SourceError::Other("lastupdate.txt has no gkg dump".into()))?;
-        let window_start = events::window_start(url)?;
+        let listed = select(&refs)
+            .ok_or_else(|| SourceError::Other(format!("lastupdate.txt has no {kind} dump")))?;
+        let candidates = events::fallback_urls(listed, events::MAX_PUBLISH_LAG_WINDOWS)?;
 
-        let resp = self.get(url).await?;
-        let etag = header_etag(&resp);
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| SourceError::Http(http_detail(&e)))?;
-        let csv = events::unzip_csv(&bytes)?;
-
-        let rows: Vec<RawRecord> = events::rows(&csv)
-            .map(|r| RawRecord::GdeltGkgCsv(r.to_owned()))
-            .collect();
-        tracing::info!(records = rows.len(), "gdelt gkg fetched");
-        Ok(DumpFetch {
-            rows,
-            window_start,
-            window_end: window_start + DUMP_WINDOW_SECS,
-            etag,
-        })
+        for (lag, url) in candidates.iter().enumerate() {
+            let Some(resp) = self.get_dump(url).await? else {
+                continue;
+            };
+            if lag > 0 {
+                tracing::info!(
+                    kind,
+                    lag_windows = lag,
+                    listed,
+                    fetched = %url,
+                    "gdelt dump named by lastupdate.txt not published yet; using newest published window"
+                );
+            }
+            let window_start = events::window_start(url)?;
+            let etag = header_etag(&resp);
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| SourceError::Http(http_detail(&e)))?;
+            let csv = events::unzip_csv(&bytes)?;
+            return Ok(LatestDump {
+                csv,
+                window_start,
+                etag,
+            });
+        }
+        let file = listed.rsplit('/').next().unwrap_or(listed);
+        Err(SourceError::Http(format!(
+            "{kind} dump not published yet: {file} and the {} windows before it are 404 Not Found",
+            candidates.len() - 1
+        )))
     }
 
     /// Fetch one historical GKG 2.1 15-minute window (English stream) by its
     /// window-start timestamp. GKG is static-file addressed
-    /// (docs/GDELT_GEO_GKG.md "Historical addressability"), so backfill is a
+    /// (docs/adr/0002-gdelt-gkg-over-geo.md "Historical addressability"), so backfill is a
     /// direct file fetch with no query API in the path. Returns the rows plus
     /// the window and its ETag.
     pub async fn fetch_gkg_window(&self, window_start: i64) -> Result<DumpFetch, SourceError> {
         let url = gkg::window_url(window_start);
-        let resp = self.get(&url).await?;
+        let resp = self.get_dump(&url).await?.ok_or_else(|| {
+            SourceError::Http(format!("gkg window not published: {url} is 404 Not Found"))
+        })?;
         let etag = header_etag(&resp);
         let bytes = resp
             .bytes()
@@ -261,6 +346,40 @@ impl GdeltSource {
     /// `Retry-After`) and other non-2xx to [`SourceError::Http`], so the
     /// scheduler can back off. Both fetch paths share this.
     async fn get(&self, url: &str) -> Result<reqwest::Response, SourceError> {
+        self.send(url)
+            .await?
+            .error_for_status()
+            .map_err(|e| SourceError::Http(http_detail(&e)))
+    }
+
+    /// GET one dump file, read from the bucket origin rather than the
+    /// caching website host (see [`GCS_ORIGIN`]). A `404 Not Found` is
+    /// `Ok(None)`: for a static dump that means "not published yet", not a
+    /// failure. Should the origin ever refuse anonymous reads (401/403), the
+    /// published URL is tried as is, so this degrades to the old path rather
+    /// than failing outright.
+    async fn get_dump(&self, url: &str) -> Result<Option<reqwest::Response>, SourceError> {
+        if let Some(origin) =
+            events::rebase_url(url, &self.dump_published_prefixes, &self.dump_origin)
+        {
+            let resp = self.send(&origin).await?;
+            match resp.status() {
+                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+                    tracing::warn!(
+                        status = resp.status().as_u16(),
+                        %origin,
+                        "gdelt dump origin refused the read; using the published URL"
+                    );
+                }
+                _ => return published(resp),
+            }
+        }
+        published(self.send(url).await?)
+    }
+
+    /// Send a GET, mapping transport errors and a 429 (with any
+    /// `Retry-After`) to [`SourceError`]; other statuses pass through.
+    async fn send(&self, url: &str) -> Result<reqwest::Response, SourceError> {
         let resp = self
             .http
             .get(url)
@@ -275,8 +394,7 @@ impl GdeltSource {
                 .and_then(|s| s.trim().parse::<u64>().ok());
             return Err(SourceError::RateLimited { retry_after_secs });
         }
-        resp.error_for_status()
-            .map_err(|e| SourceError::Http(http_detail(&e)))
+        Ok(resp)
     }
 
     /// The DOC query this fetch will issue for `window`, incorporating any
@@ -296,6 +414,17 @@ impl GdeltSource {
             themes,
         }
     }
+}
+
+/// A dump response as "published or not": `404` is `None`, other non-2xx an
+/// error.
+fn published(resp: reqwest::Response) -> Result<Option<reqwest::Response>, SourceError> {
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    resp.error_for_status()
+        .map(Some)
+        .map_err(|e| SourceError::Http(http_detail(&e)))
 }
 
 /// Flatten a `reqwest::Error` and its cause chain into one string.
@@ -359,11 +488,26 @@ impl SignalSource for GdeltSource {
             .map_err(|e| SourceError::Http(http_detail(&e)))?;
 
         let mut out = Vec::new();
+        let mut unknown_countries = std::collections::BTreeSet::new();
+        let mut unlocated = 0usize;
         for mut article in doc::articles(&body)? {
+            if let Some(name) = doc::unrecognized_source_country(&article) {
+                unlocated += 1;
+                unknown_countries.insert(name.to_owned());
+            }
             doc::stamp_themes(&mut article, &query.themes);
             out.push(RawRecord::GdeltDocJson(article));
         }
         tracing::info!(records = out.len(), "gdelt doc fetched");
+        if !unknown_countries.is_empty() {
+            // Kept unlocated, not dropped (M9.1 A3); named so the country
+            // table can be extended.
+            tracing::info!(
+                unlocated,
+                names = ?unknown_countries,
+                "gdelt doc: unrecognized sourcecountry, kept unlocated"
+            );
+        }
         Ok(out)
     }
 

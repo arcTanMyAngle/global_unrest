@@ -53,7 +53,9 @@ pub use file_session::FileSession;
 pub use live::TelegramSource;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use chatter::ChatterAccumulator;
 use chrono::{DateTime, Utc};
@@ -71,6 +73,73 @@ pub const FIRST_SWEEP_LIMIT: usize = 30;
 /// this; if it does, the remainder is picked up next cycle — undercounting,
 /// not overcounting, is the safe direction to bound in.
 pub const PER_CYCLE_LIMIT: usize = 200;
+
+/// Wall-clock bound on one channel's read, resolve included.
+///
+/// The sweep runs on the ingest thread every other feed shares, so a stalled
+/// MTProto connection or a server flood wait must not hold it open: without
+/// this, twenty channels times a few RPCs each could sleep for the better part
+/// of an hour. Whatever a channel delivered before the deadline stays counted
+/// and still advances the mark, so the next cycle picks up after it rather
+/// than counting it twice.
+///
+/// A timeout also ends the rest of that sweep (see
+/// [`ChannelOrchestrator::sweep_all`]): flood waits over the client's short
+/// auto-sleep threshold already fail fast, so a read that runs out the clock
+/// almost always means the connection itself is stalled, and every later
+/// channel would burn its own full deadline on the shared thread.
+pub const PER_CHANNEL_DEADLINE: Duration = Duration::from_secs(20);
+
+/// How one channel's sweep ended, as far as the rest of the sweep cares.
+#[derive(Debug)]
+enum ChannelOutcome {
+    /// The read finished; carry on.
+    Finished,
+    /// The read failed on its own terms; count it and carry on.
+    Failed(SourceError),
+    /// The read ran out [`PER_CHANNEL_DEADLINE`]; stop this sweep.
+    TimedOut,
+}
+
+/// How one [`ChannelOrchestrator::sweep_all`] went, in counts only — never a
+/// channel's messages. The ingest status reads it to say "partial" honestly,
+/// and [`SweepReport::all_unread`] turns a sweep that read nothing into a
+/// failed fetch so the scheduler degrades and backs off.
+#[derive(Debug, Default)]
+pub struct SweepReport {
+    /// Channels configured for the sweep.
+    pub total: usize,
+    /// Channels whose read failed or ran out its deadline, plus the ones a
+    /// timeout left unreached until the next cycle.
+    pub unread: usize,
+    /// The first failure, kept for when nothing was read at all.
+    pub first_error: Option<SourceError>,
+}
+
+impl SweepReport {
+    /// Whether channels were configured and not one of them was read.
+    #[must_use]
+    pub fn all_unread(&self) -> bool {
+        self.total > 0 && self.unread == self.total
+    }
+
+    /// `(unread, total)` when some channels were read and some were not.
+    #[must_use]
+    pub fn shortfall(&self) -> Option<(usize, usize)> {
+        (self.unread > 0 && !self.all_unread()).then_some((self.unread, self.total))
+    }
+
+    /// The error a sweep that read nothing should fail with.
+    #[must_use]
+    pub fn into_error(self) -> SourceError {
+        self.first_error.unwrap_or_else(|| {
+            SourceError::Other(format!(
+                "no telegram channel answered within {}s",
+                PER_CHANNEL_DEADLINE.as_secs()
+            ))
+        })
+    }
+}
 
 /// The two reads this crate makes of a Telegram channel, with every grammers
 /// type kept on the far side.
@@ -146,6 +215,10 @@ pub struct ChannelOrchestrator {
     /// behavior ACLED relies on) — safe, just occasionally redundant work,
     /// never double counted.
     last_seen: Mutex<HashMap<String, i32>>,
+    /// Index into `channels` the next sweep starts from. Moves to just past a
+    /// channel whose read timed out, so one channel that always stalls cannot
+    /// starve the channels listed after it.
+    resume_at: AtomicUsize,
 }
 
 impl ChannelOrchestrator {
@@ -164,6 +237,7 @@ impl ChannelOrchestrator {
             accumulator: Mutex::new(accumulator),
             channels,
             last_seen: Mutex::new(HashMap::new()),
+            resume_at: AtomicUsize::new(0),
         }
     }
 
@@ -212,11 +286,51 @@ impl ChannelOrchestrator {
         self.lock_last_seen().get(channel).copied()
     }
 
-    /// Sweep every configured channel in order.
-    pub async fn sweep_all(&self, reader: &impl ChannelReader) {
-        for channel in &self.channels {
-            self.sweep_channel(reader, channel).await;
+    /// Sweep every configured channel in order, starting where the last
+    /// cut-short sweep left off.
+    ///
+    /// The first read that times out ends the sweep: the channels not yet
+    /// reached wait for the next cycle, so a stalled connection holds the
+    /// shared ingest thread for one [`PER_CHANNEL_DEADLINE`], not one per
+    /// channel. The next sweep starts just past the channel that timed out,
+    /// which keeps a single always-stalling channel from starving the rest.
+    /// An ordinary failure does not end the sweep.
+    ///
+    /// The returned [`SweepReport`] counts the channels left unread, so a
+    /// caller can tell a full sweep from a partial or empty one.
+    pub async fn sweep_all(&self, reader: &impl ChannelReader) -> SweepReport {
+        let count = self.channels.len();
+        let mut report = SweepReport {
+            total: count,
+            ..SweepReport::default()
+        };
+        if count == 0 {
+            return report;
         }
+        let start = self.resume_at.load(Ordering::Relaxed) % count;
+        for step in 0..count {
+            let index = (start + step) % count;
+            let channel = &self.channels[index];
+            match self.sweep_channel(reader, channel).await {
+                ChannelOutcome::Finished => {}
+                ChannelOutcome::Failed(e) => {
+                    report.unread += 1;
+                    report.first_error.get_or_insert(e);
+                }
+                ChannelOutcome::TimedOut => {
+                    let deferred = count - step - 1;
+                    report.unread += 1 + deferred;
+                    self.resume_at.store((index + 1) % count, Ordering::Relaxed);
+                    tracing::warn!(
+                        channel = channel.name.as_str(),
+                        deferred,
+                        "telegram read timed out; ending this sweep, the rest wait for the next cycle"
+                    );
+                    return report;
+                }
+            }
+        }
+        report
     }
 
     /// Sweep one channel: pull messages newer than its high-water mark (or,
@@ -225,9 +339,15 @@ impl ChannelOrchestrator {
     ///
     /// Failures are logged and swallowed rather than propagated — one
     /// unreachable or renamed channel must not degrade the rest of the list.
+    /// A read that outlives [`PER_CHANNEL_DEADLINE`] is one such failure, and
+    /// the only one reported back as [`ChannelOutcome::TimedOut`].
     /// Whatever arrived before a mid-sweep failure is still counted and still
     /// advances the mark; re-reading it next cycle would double-count it.
-    async fn sweep_channel(&self, reader: &impl ChannelReader, channel: &Channel) {
+    async fn sweep_channel(
+        &self,
+        reader: &impl ChannelReader,
+        channel: &Channel,
+    ) -> ChannelOutcome {
         let name = channel.name.as_str();
         let last_id = self.mark(name);
         let limit = if last_id.is_some() {
@@ -237,19 +357,36 @@ impl ChannelOrchestrator {
         };
 
         let mut sweep = ChannelSweep::new(last_id);
-        let outcome = {
+        let read = {
             // The closure is the whole point: text is borrowed, folded into
             // the accumulator, and gone before the next message arrives.
             let mut on_message = |id: i32, text: &str, date: DateTime<Utc>| {
                 sweep.observe(&mut self.lock_accumulator(), id, text, date, channel.class);
             };
-            reader
-                .sweep_history(name, last_id, limit, &mut on_message)
-                .await
+            // Dropping the read at the deadline is safe: every message it
+            // delivered was folded into `sweep` already, and `finish` below
+            // turns exactly those into the new mark.
+            tokio::time::timeout(
+                PER_CHANNEL_DEADLINE,
+                reader.sweep_history(name, last_id, limit, &mut on_message),
+            )
+            .await
         };
-        if let Err(e) = outcome {
-            tracing::warn!(channel = name, error = %e, "telegram channel sweep failed; skipping");
-        }
+        let outcome = match read {
+            Ok(Ok(())) => ChannelOutcome::Finished,
+            Ok(Err(e)) => {
+                tracing::warn!(channel = name, error = %e, "telegram channel sweep failed; skipping");
+                ChannelOutcome::Failed(e)
+            }
+            Err(_elapsed) => {
+                tracing::warn!(
+                    channel = name,
+                    deadline_secs = PER_CHANNEL_DEADLINE.as_secs(),
+                    "telegram channel read timed out"
+                );
+                ChannelOutcome::TimedOut
+            }
+        };
         if let Some(newest) = sweep.finish() {
             self.lock_last_seen().insert(name.to_owned(), newest);
         }
@@ -258,6 +395,7 @@ impl ChannelOrchestrator {
             scanned = sweep.scanned(),
             "telegram channel swept"
         );
+        outcome
     }
 
     /// Drain the chatter windows that had closed by `now` into raw records.
@@ -283,9 +421,9 @@ impl ChannelOrchestrator {
 /// searches.
 ///
 /// Scope is deliberately narrow: uploaded video only. Posts that merely *link*
-/// a video host are left to the GDELT and Bluesky legs in `media-search`,
-/// which already cover exactly that and cover it across far more of the web
-/// than a dozen channels could.
+/// a video host are left to the GDELT leg in `media-search`, which already
+/// covers exactly that and covers it across far more of the web than a dozen
+/// channels could.
 ///
 /// One dead channel must not empty the panel, so per-channel failures are
 /// logged and skipped; the whole search fails only when every channel did.
@@ -322,6 +460,77 @@ pub async fn search_all(
     let mut hits = media_search::merge(hits);
     hits.truncate(query.limit);
     Ok(hits)
+}
+
+/// Resolved channel addresses, kept for the life of a session.
+///
+/// Turning a public username into something addressable costs a
+/// `contacts.ResolveUsername` round trip, and Telegram rate-limits that call
+/// far harder than history reads: resolving every channel on every sweep
+/// (about 1,900 lookups a day over the bundled list) is what earned this
+/// source its flood waits. Here a username resolves once per session and the
+/// address is reused until a read reports it stale ([`PeerCache::forget`]).
+///
+/// Generic over the address so the [`ChannelReader`] seam stays free of
+/// grammers types: `live.rs` stores a `PeerRef`, tests store a counter.
+///
+/// Only a found channel is cached. Absence (`Ok(None)`) and errors are not,
+/// so a renamed channel that comes back, or a lookup that failed for a
+/// transient reason, is retried on the next sweep.
+pub struct PeerCache<P> {
+    peers: Mutex<HashMap<String, P>>,
+}
+
+impl<P: Clone> Default for PeerCache<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<P: Clone> PeerCache<P> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            peers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, P>> {
+        self.peers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The cached address for `channel`, or the result of `resolve` — which
+    /// runs only on a miss, and is remembered only when it found the channel.
+    ///
+    /// The lock is never held across `resolve`'s await.
+    pub async fn get_or_resolve<F, Fut>(
+        &self,
+        channel: &str,
+        resolve: F,
+    ) -> Result<Option<P>, SourceError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<P>, SourceError>>,
+    {
+        let cached = self.lock().get(channel).cloned();
+        if let Some(peer) = cached {
+            return Ok(Some(peer));
+        }
+        let resolved = resolve().await?;
+        if let Some(peer) = &resolved {
+            self.lock().insert(channel.to_owned(), peer.clone());
+        }
+        Ok(resolved)
+    }
+
+    /// Drop `channel`'s address so the next use resolves it again. For a read
+    /// that says the address itself is no longer valid, not for a timeout or
+    /// a flood wait.
+    pub fn forget(&self, channel: &str) {
+        self.lock().remove(channel);
+    }
 }
 
 /// Per-channel bookkeeping for one history sweep.
@@ -390,8 +599,9 @@ impl ChannelSweep {
 ///
 /// - **Read the timestamps, not just "posts are visible."** Three of the
 ///   original eight had gone quiet — one for over four years — while still
-///   rendering a full page of old posts. A dormant channel costs a
-///   `resolve_username` and a search call on every sweep and returns nothing.
+///   rendering a full page of old posts. A dormant channel still costs a
+///   history read on every sweep (plus one `resolve_username` per session,
+///   and a search call on every Media lookup) and returns nothing.
 ///   Parse the preview's `<time datetime=…>` attributes and compare to today.
 /// - **An empty `t.me/s/<handle>` page does not mean the channel is gone.**
 ///   Many channels simply switch the web preview off; `https://t.me/<handle>`

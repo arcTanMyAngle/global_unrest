@@ -79,13 +79,16 @@ const SECTIONS: [Section; 5] = [
             Para {
                 lead: "Color is what kind of thing it is; shape is which feed reported \
                        it. ",
-                text: "A diamond is ACLED, a pentagon is UCDP, a square is GDELT, and \
-                       the two triangles are the Bluesky and Telegram chatter feeds. \
-                       Size follows severity where the source reports one, and article \
-                       count otherwise.",
+                text: "A pentagon is UCDP, a square is GDELT, and the two triangles \
+                       are the Bluesky and Telegram chatter feeds. A lime hexagon is a \
+                       city's daily police-recorded crime total, drawn at city hall \
+                       because it covers the whole city. Wikipedia's daily Current \
+                       events items name a country, not a place, so they shade the \
+                       country instead of drawing a marker. Size follows severity \
+                       where the source reports one, and article count otherwise.",
             },
             Para {
-                lead: "A pulsing ring is a spike halo. ",
+                lead: "A pulsing ring is an unusual-spike ring. ",
                 text: "That cell is clearly above its own trailing baseline. Cells too \
                        new to have a baseline never get one — no history, no anomaly \
                        claim.",
@@ -109,9 +112,10 @@ const SECTIONS: [Section; 5] = [
             },
             Para {
                 lead: "Absence is not evidence. ",
-                text: "NOAA alerts are United States only. ACLED and GDELT each have \
-                       their own coverage windows and revision schedules. A blank \
-                       region usually means nobody in our sources reported anything.",
+                text: "NOAA alerts are United States only. UCDP publishes a month or \
+                       more behind events, and Wikipedia's Current events lists only \
+                       what its volunteer editors chose to write up. A blank region \
+                       usually means nobody in our sources reported anything.",
             },
             Para {
                 lead: "Nothing here is about people. ",

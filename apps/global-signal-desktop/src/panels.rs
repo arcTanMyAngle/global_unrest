@@ -189,8 +189,9 @@ impl App {
                 if ui
                     .checkbox(&mut online, "live updates")
                     .on_hover_text(
-                        "Fetch GDELT, ACLED, NOAA, and IODA. Turning this off pauses \
-                         network requests but keeps cached real data visible.",
+                        "Keep fetching the live feeds on their own schedules (Settings \
+                         lists them). Turning this off pauses all scheduled downloads \
+                         but keeps the data already fetched on the map.",
                     )
                     .changed()
                 {
@@ -199,7 +200,7 @@ impl App {
                 if self.online
                     && ui
                         .button("↻ fetch now")
-                        .on_hover_text("fetch the latest live data now")
+                        .on_hover_text("Ask every feed for its latest data right now")
                         .clicked()
                 {
                     self.fetch_now();
@@ -265,16 +266,30 @@ impl App {
 
                     section_header(ui, "Layers");
                     changed |= ui
-                        .checkbox(&mut self.filters.show_heatmap, "heatmap")
+                        .checkbox(&mut self.filters.show_heatmap, "activity heatmap")
+                        .on_hover_text(
+                            "Shades map cells by the measure picked under Heat below. \
+                             Darker means more, compared with the rest of the map now.",
+                        )
                         .changed();
                     changed |= ui
-                        .checkbox(&mut self.filters.show_markers, "markers")
+                        .checkbox(&mut self.filters.show_markers, "event markers")
+                        .on_hover_text(
+                            "Dots for records with a city-level or exact location. \
+                             Country-level records shade the country instead of \
+                             getting a dot, so a dot never implies false precision.",
+                        )
                         .changed();
                     changed |= ui
-                        .checkbox(&mut self.filters.show_spike_halos, "spike halos")
+                        .checkbox(&mut self.filters.show_spike_halos, "unusual-spike rings")
+                        .on_hover_text(
+                            "Rings around places where activity jumped well above that \
+                             place's own recent normal. A ring means unusual here, not \
+                             large.",
+                        )
                         .changed();
                     changed |= ui
-                        .checkbox(&mut self.filters.show_alerts, "NOAA alerts")
+                        .checkbox(&mut self.filters.show_alerts, "US weather alerts")
                         .on_hover_text(
                             "Active NOAA/NWS weather alerts as severity-tinted cells with a \
                              dashed outline. Weather, not unrest — a separate layer so the \
@@ -303,8 +318,8 @@ impl App {
 
                     section_header(ui, "Orientation");
                     changed |= ui
-                        .checkbox(&mut self.filters.show_graticule, "graticule")
-                        .on_hover_text("Meridians and parallels; spacing adapts to zoom.")
+                        .checkbox(&mut self.filters.show_graticule, "latitude/longitude grid")
+                        .on_hover_text("Lines of latitude and longitude; spacing adapts to zoom.")
                         .changed();
                     changed |= ui
                         .checkbox(&mut self.filters.show_labels, "country labels")
@@ -330,6 +345,9 @@ impl App {
                             HeatMetric::Attention,
                             "media attention",
                         )
+                        .on_hover_text(
+                            "How much news coverage mentions each place (GDELT). Coverage, not events.",
+                        )
                         .changed();
                     changed |= ui
                         .selectable_value(
@@ -337,12 +355,19 @@ impl App {
                             HeatMetric::Events,
                             "events",
                         )
+                        .on_hover_text(
+                            "Recorded events: protests, conflict, and disruptions. City crime totals are not counted here.",
+                        )
                         .changed();
                     changed |= ui
                         .selectable_value(
                             &mut self.filters.heat_metric,
                             HeatMetric::Diversity,
                             "source diversity",
+                        )
+                        .on_hover_text(
+                            "How many independent feeds report something here. More feeds \
+                             agreeing is stronger evidence.",
                         )
                         .changed();
                     changed |= ui
@@ -359,19 +384,33 @@ impl App {
                         .changed();
 
                     section_header(ui, "Markers");
-                    changed |= ui.checkbox(&mut self.filters.protest, "protest").changed();
-                    changed |= ui
-                        .checkbox(&mut self.filters.conflict, "conflict")
+                    changed |= ui.checkbox(&mut self.filters.protest, "protests")
+                        .on_hover_text("Demonstrations, riots, and strikes recorded by event datasets.")
                         .changed();
                     changed |= ui
-                        .checkbox(&mut self.filters.disruption, "disruption")
+                        .checkbox(&mut self.filters.conflict, "conflict")
+                        .on_hover_text("Armed clashes, attacks, and violence against civilians.")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut self.filters.disruption, "disruptions")
+                        .on_hover_text("Internet outages and other infrastructure disruptions (IODA).")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut self.filters.crime, "city crime")
+                        .on_hover_text(
+                            "Daily police-recorded crime totals for a few US cities (open city portals). City-wide counts, not individual incidents; not part of unrest scores. Cities finish counting a day about 3 days later, so choose a 7-day window to see them.",
+                        )
                         .changed();
                     changed |= ui.checkbox(&mut self.filters.other, "other").changed();
                     changed |= ui
-                        .checkbox(&mut self.filters.attention_markers, "attention")
+                        .checkbox(&mut self.filters.attention_markers, "news attention")
+                        .on_hover_text(
+                            "Places in the news right now (GDELT). Coverage, not a report \
+                             that something happened.",
+                        )
                         .changed();
                     changed |= ui
-                        .checkbox(&mut self.filters.chatter_markers, "chatter")
+                        .checkbox(&mut self.filters.chatter_markers, "social chatter")
                         .on_hover_text(
                             "Aggregate social rollups: how many posts mentioned a place, \
                              with no author, text, or post behind them. Volume only - \
@@ -461,7 +500,9 @@ impl App {
                     });
 
                     section_header(ui, "View");
-                    if ui.button("reset view").clicked() {
+                    if ui.button("reset view")
+                        .on_hover_text("Zoom back out to the whole world")
+                        .clicked() {
                         self.map.viewport = None;
                     }
                     // The `?` shortcut alone is not discoverable, and this
@@ -474,8 +515,11 @@ impl App {
                         self.show_how_to_read = true;
                     }
                     if ui
-                        .button("export parquet")
-                        .on_hover_text("write this session as date-partitioned Parquet")
+                        .button("export data")
+                        .on_hover_text(
+                            "Save the stored data as Parquet files, which data tools \
+                             (Excel Power Query, Python, R, DuckDB) can open.",
+                        )
                         .clicked()
                     {
                         self.start_export();
@@ -568,7 +612,7 @@ impl App {
 
             // How far back the strip may reach. Kept separate from the
             // window-length combo above: this bounds the whole reach (7 days
-            // by default so ACLED's long record can't drag the strip to
+            // by default so UCDP's long record can't drag the strip to
             // 2025), while the window is the width selected within it.
             ui.label(RichText::new("history:").color(TEXT_DIM).small());
             let mut range_choice = self.timeline.range;
@@ -799,7 +843,7 @@ impl App {
                 (
                     false,
                     Color32::from_rgb(255, 170, 90),
-                    "partial — one feed unavailable",
+                    "partial — some requests failed",
                 )
             } else {
                 (true, Color32::from_rgb(120, 210, 140), "online")
@@ -844,7 +888,7 @@ impl App {
             // exactly how a mandated citation goes stale in one place while
             // looking correct in another.
             let attr = attribution_for(AttributionSubject::Source(s.source));
-            // ACLED's mandated citation names the date the data was accessed;
+            // A mandated citation may name the date the data was accessed;
             // this line sits beside that very fetch, so fill it from the same
             // status rather than printing the template's empty slot.
             let accessed = s
@@ -1345,8 +1389,8 @@ impl App {
                     .small(),
                 );
             });
-            // ACLED's label lands here; its `notes` narrative is never fetched
-            // or stored, so there is nothing else this could show.
+            // The source's own label lands here; no article or report body is
+            // ever fetched or stored, so there is nothing else this could show.
             if let Some(headline) = &row.headline {
                 ui.label(RichText::new(headline).small());
             }
@@ -1581,7 +1625,7 @@ impl App {
                 crate::style::severity_swatch(ui, sev, style.marker_conflict);
             }
             ui.label(
-                RichText::new("source-reported severity (e.g. ACLED fatalities)")
+                RichText::new("source-reported severity (e.g. UCDP fatalities)")
                     .color(TEXT_DIM)
                     .small(),
             );
@@ -1689,7 +1733,8 @@ impl App {
         ui.label(
             RichText::new(
                 "Basemap: Natural Earth (public domain). Data sources: GDELT, \
-                 authorized ACLED, NOAA/NWS, IODA, Bluesky, and Telegram.",
+                 UCDP, Wikipedia Current events, city open-data crime portals, \
+                 NOAA/NWS, IODA, Bluesky, and Telegram.",
             )
             .color(TEXT_DIM)
             .small(),
@@ -1810,6 +1855,8 @@ impl App {
         egui::CentralPanel::default_margins().show(ui, |ui| {
             ui.heading("Settings");
             ui.add_space(4.0);
+            crate::credentials::show(&mut self.keys, ui);
+            ui.separator();
             let toggled = crate::settings_screen::show(self, ui);
             if let Some((source, on)) = toggled {
                 self.set_source_enabled(source, on);

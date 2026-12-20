@@ -60,6 +60,26 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   open JSON file …EOSOverlayVkLayer-Win64.json` at startup on this machine is
   a stale Epic Online Services overlay layer, not a graphics fault. wgpu logs
   it during adapter enumeration and then picks an adapter normally.
+- **The exe icon needs no `rc.exe` and no `winres`/`embed-resource` crate.**
+  MSVC `link.exe` accepts a compiled `.res` file as a plain input, and the
+  `.res` format is simple enough to write from `build.rs` (an empty 32-byte
+  header, one `RT_ICON` per image, then one `RT_GROUP_ICON` whose entries swap
+  the file offset for a resource id). `cargo:rustc-link-arg-bins` keeps it off
+  test and bench links. The GNU target would need `windres`, so it is skipped.
+- **Store small ICO images as DIBs, not PNGs.** An `.ico` whose 16–128 px
+  entries were PNG-compressed rendered as noise through GDI+
+  (`System.Drawing.Icon`) and some shell paths, while the 256 px entry was
+  fine. `scripts/generate-icon.ps1` writes 32-bit BGRA DIBs below 256 and PNG
+  only at 256. Check a regenerated icon at 16 px before trusting it.
+- **Never share `CARGO_TARGET_DIR` between worktrees of this repo.** Cargo
+  names a workspace member's artifacts the same way whatever folder it is
+  built from, so a worktree build overwrites the main checkout's `core-types`
+  (and every other member) and its fingerprint then looks fresh. The main
+  checkout silently links the worktree's older code: the gates passed on stale
+  crates and only the no-default-features matrix exposed it, as "no
+  `UNLOCATED_H3_CELL` in the root". Recovery: `cargo clean -p` for every
+  workspace member (third-party deps can stay). Give each worktree its own
+  target dir; sccache still shares compiled dependencies between them.
 
 ## Shell and tooling traps
 
@@ -112,12 +132,48 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   `.claude/skills/run/SKILL.md`.
 - Desktop data lives in `%LOCALAPPDATA%\LiveEarthSignals\live-earth-signals\data`;
   the worker uses the `…-worker` sibling.
+- **A shortcut or Explorer launch of the release build has no console**, so
+  its logs are in `<data dir>\logs\desktop.log`, not on any terminal. That
+  file is appended to, so a relaunch (or a second copy) never wipes it; a
+  launch that finds it over 8 MB first renames it to `desktop.prev.log`.
 
 ## Source-specific behavior that is not a bug
 
 - **GDELT DOC has no per-article coordinates** — source-country precision
   only, which is why DOC attention shades regions and never renders a point.
   Watch the FIPS/ISO collisions (AU/AS, CH/SZ, CI).
+- **GDELT dump 404s are cached for an hour.** `data.gdeltproject.org` is a
+  Cloud Storage website bucket behind Google's edge cache, which caches a 404
+  as `Cache-Control: public, max-age=3600`. `lastupdate.txt` is never cached
+  (`private, max-age=0`) and names a window's files within minutes, so any
+  request for a dump before its upload — from anyone — leaves that edge
+  answering 404 for up to an hour while the file sits on the bucket. Signs: a
+  `Date` earlier than the upload, a large `Age`,
+  `x-goog-stored-content-length: 0`, a 2014 `Last-Modified`. A query-string
+  cache-buster and a `Cache-Control: no-cache` request header both still get
+  the cached 404. Read dumps from
+  `https://storage.googleapis.com/data.gdeltproject.org/<path>` instead (same
+  files, same ETag/MD5; a miss there is `private, max-age=0`). `source-gdelt`
+  does this (`GCS_ORIGIN`), falls back to the published URL on 401/403, and
+  steps back at most four windows on 404. Cost: 22 of 29 Events cycles failed
+  in one live desktop run.
+- **Wikipedia Current events: the first country named is often not where it
+  happened** — "between Bolivia and Brazil", "severs relations with Cuba"
+  (the actor, Colombia, is only in the topics), "a Dominica-flagged tanker
+  sinks off Djibouti". Resolution is scored in
+  `crates/source-wikipedia/src/resolve.rs`. Do not sum repeated mentions or
+  wiki links: editors cross-link context ("[[Mass media in France]]"), so
+  summing rewards whichever country has the most articles. The 1:110m
+  admin-0 file has no geometry for microstates and many territories
+  (Gibraltar, Dominica, Singapore, Hong Kong, Bahrain, Malta, Cape Verde,
+  Vatican City, …); they are on resolve.rs's unplaceable list so an item about
+  them stays unplaced — never add a hand-typed coordinate. "Dominican",
+  "Korean", "Congo"/"Congolese", and "Guinean" are ambiguous and ignored; bare
+  "Georgia", "Jordan", and "Chad" are ignored in prose but resolved from exact
+  wiki link titles. To tune offline, save raw day pages as
+  `<dir>/YYYY_Month_D.wikitext` (`…/w/index.php?title=Portal:Current_events/<day>&action=raw`)
+  and run `cargo run -p source-wikipedia --example resolve_probe -- <dir>`,
+  which prints each item's result and per-country scores.
 - **ACLED auth** is an OAuth password grant (`client_id=acled`,
   `scope=authenticated`) with a refresh grant on expiry. ACLED corrections
   reuse event ids, and dedup-by-id means revisions are **not** re-applied.
@@ -188,15 +244,14 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   administrative rules` from `openresty`, while `getProfile` on the same
   hosts still returns `200` — a method-level policy rule, not an IP ban and
   not a User-Agent issue (a browser UA is also `403`). The media-search
-  Bluesky leg is therefore unavailable keylessly until Bluesky reopens it or
-  the app grows a login; `crate::live` names the closure instead of printing
-  the gateway HTML.
+  Bluesky leg was therefore removed rather than gated behind a login; a
+  future keyless Bluesky media leg must first re-probe `searchPosts`.
 
 ### GDELT: what the A2 spike cost, so it is not re-paid
 
 Measured 2026-08-19, evidence in `crates/source-gdelt/tests/data/spike-a2/`,
-full finding in `docs/GDELT_GEO_GKG.md`. Four traps, each of which burned real
-time:
+decision record in `docs/adr/0002-gdelt-gkg-over-geo.md`. Four traps, each of
+which burned real time:
 
 - **GEO 2.0 is a 404, and the documentation still describes it.** Every mode
   (`PointData`, `ADM1`, `Country`), both formats, both schemes, and the paths
@@ -213,7 +268,22 @@ time:
   (not JSON) and always recites the 5 s limit regardless of what you actually
   did. Treat DOC throughput as server-controlled: back off, record which
   windows landed, and never cost a backfill as "N requests x 5 s".
-  `curl --retry --retry-all-errors` does **not** retry a 429.
+  `curl --retry --retry-all-errors` does **not** retry a 429. The 429 carries
+  no `Retry-After`, and the limit is per IP: parallel agents, the Media
+  page's DOC lookups (serialized, one search at a time, but with no rate
+  limiter of its own), and other tools on the same address all spend it, so
+  the client-side 5 s limiter is necessary but not sufficient. Inside the
+  desktop there is no contention to fix: the ingest worker makes one DOC call
+  per 15-minute cycle, and the first request of a fresh process is refused
+  as often as any other. A shared in-app limiter would not raise yield.
+- **reqwest's `connect_timeout` includes the TLS handshake, and DOC's TLS is
+  slow.** The handshake to `api.gdeltproject.org` measured 8.5-9.8 s
+  (2026-12-19, also with revocation checks off; GCS took 0.27 s). With a
+  10 s connect budget, requests that curl completed failed in the app as
+  `client error (Connect): operation timed out`. Shedding also shows up as
+  dropped SYNs (a TCP connect timeout), not only as 429s. The GDELT and Media
+  clients now allow 20 s to connect. The status line used to cut the error
+  at the URL and lose this cause chain; `compact_error` now keeps it.
 - **DOC silently truncates a window and leaks past its end.** `DEFAULT_QUERY`
   over a one-hour window at `maxrecords=250` returned 250 articles that all
   shared one 15-minute `seendate` — and that slot was *outside* the requested
@@ -242,6 +312,22 @@ Established by real runs, not predicted: Telegram's first sweep fires
 immediately at startup and drains rollups on the first cycle. Bluesky needs
 its full first window before its first drain. Launch from the workspace root
 — `LES_TELEGRAM_SESSION_FILE` is a relative path.
+
+### grammers sleeps inline and never caches a username
+
+Two defaults in `grammers-client` 0.10, read from its sources: `Client::new`
+installs `AutoSleep { threshold: 60 s }`, which sleeps through any
+`FLOOD_WAIT` up to a minute inside the awaiting call — on the desktop, the
+ingest thread every feed shares — and `resolve_username` sends
+`contacts.ResolveUsername` every time, with no cache. Resolving the whole
+allowlist each sweep is what draws the flood waits in the first place. So
+`live.rs` builds the client with a 5 s threshold, `PeerCache` keeps resolved
+addresses for the session, and `PER_CHANNEL_DEADLINE` bounds each channel's
+read; the first timeout ends the sweep, since with flood waits failing fast it
+almost always means the connection is stalled and every later channel would
+time out too. Do not swap back to `Client::new`, and do not put the timeout around
+the whole `fetch` instead: cancelling mid-channel loses `ChannelSweep::finish`
+and the next cycle counts the same messages again.
 
 ### Bluesky's off switch is the socket, not the drain
 

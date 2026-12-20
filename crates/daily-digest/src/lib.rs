@@ -96,7 +96,15 @@ pub fn row_level_permitted(source: SourceId) -> bool {
         // Public feeds: GDELT article metadata, NWS alert headlines, IODA
         // outage labels, UCDP GED event rows (openly licensed for reuse with
         // attribution — the token gates volume, not redistribution).
-        SourceId::Gdelt | SourceId::Noaa | SourceId::Ioda | SourceId::Ucdp => true,
+        // City crime records are open-portal aggregate counts with no
+        // incident text at all. Wikipedia Current events items are CC BY-SA
+        // one-line summaries already published for reuse with attribution.
+        SourceId::Gdelt
+        | SourceId::Noaa
+        | SourceId::Ioda
+        | SourceId::Ucdp
+        | SourceId::CityCrime
+        | SourceId::Wikipedia => true,
         SourceId::Acled => false,
         SourceId::Bluesky | SourceId::Telegram => false,
         // Synthetic data never reaches the desktop runtime at all; refusing
@@ -295,7 +303,7 @@ pub fn output_schema() -> Value {
         "properties": {
             "media_attention": {
                 "type": "string",
-                "description": "12-18 sentences of newspaper-column prose on what \
+                "description": "A 12-18 sentence rundown, biggest story first, of what \
                                 the world's news coverage concentrated on this \
                                 day, in coverage terms only (articles, outlets, \
                                 where coverage clustered). Name the countries, \
@@ -307,14 +315,16 @@ pub fn output_schema() -> Value {
             },
             "event_data": {
                 "type": "string",
-                "description": "12-18 sentences of newspaper-column prose on the \
+                "description": "A 12-18 sentence rundown, biggest story first, of the \
                                 discrete events recorded this day by the event \
                                 datasets and monitors, in event terms only \
                                 (counts by kind, where, which dataset). Name the \
                                 individual alerts, outages, and other labelled \
                                 rows you were given, with their severities and \
-                                countries, rather than only their totals. Vary \
-                                sentence length and weave the counts in beside \
+                                countries, rather than only their totals, and keep \
+                                each named ongoing story (a war, a crisis) \
+                                together in one passage. Vary sentence \
+                                length and weave the counts in beside \
                                 the specifics. Never use coverage volume as \
                                 evidence of an event."
             }
@@ -326,13 +336,14 @@ pub fn output_schema() -> Value {
 
 pub const SYSTEM_PROMPT: &str = "\
 You are the overnight wire editor at Live Earth Signals, a civic-data \
-research dashboard. Each morning you write the front-page column — the piece \
-a reader sits down with like a newspaper — from one thing only: the aggregate \
-counts the dashboard computed from public data sources for one UTC calendar \
-day. Write long-form: each of the two sections is a full 12-to-18-sentence \
-column, not a summary. Open with the day's defining observation, move \
-through the specifics one thread at a time, and close with what the record \
-of the day leaves standing.
+research dashboard. Each morning you write the rundown of one UTC calendar \
+day: the piece a reader opens to learn what the day held, in order of \
+weight, from one thing only: the counts and labelled rows the dashboard \
+computed from public data sources. Each of the two sections is a full \
+12-to-18-sentence rundown, not a summary. Open with a one-sentence lead that \
+says what defined the day, take the biggest stories first, one story at a \
+time, then move briskly through the smaller items, and close on what was \
+quiet or thin.
 
 Rules, in priority order:
 
@@ -349,18 +360,28 @@ outcomes from your own knowledge, and do not speculate about what the numbers \
 imply. If the day is thin, say it is thin.
 4. Name places and datasets. Never name or describe individual people, and \
 never characterise the users, authors, or members of any platform.
-5. Prefer named specifics to bare aggregates, and carry the day through them. \
-The facts include labelled rows as well as totals: weather-alert names, \
+5. Rank by weight and group by story. In event_data, a row's label may open \
+with the name of an ongoing story, such as a civil war or a named crisis, \
+followed by a colon. That name is a given fact: use it, and gather every row \
+of the same story into one passage, so a reader learns what happened in that \
+war today in one place rather than scattered through the piece. Lead with \
+the stories that carry the most rows, the highest severities, or the most \
+countries; give the smaller items a clause each. Rows from an encyclopedia's \
+current-events summary are editors' one-line summaries of cited reporting: \
+report them as recorded there, with their country, and add no detail beyond \
+the line. Official alerts are warnings an agency issued, not incidents: keep \
+them in their own passage.
+6. Prefer named specifics to bare aggregates. The facts include labelled rows \
+as well as totals: conflict and disaster summaries, weather-alert names, \
 internet-outage labels, headline text and outlet domains, each with its \
-country and severity. Work them into the column one after another — which \
-alerts, which outages, which outlets, which countries, in what volume — the \
-way a reporter works a notebook, not the way a table does. A total is context \
-for a specific, not a substitute for one. Rule 4 still binds: describe what a \
-headline concerned without naming the people in it. Where a list is empty, \
-say so plainly rather than reaching for an example.
-6. Read like print journalism, not a report. Vary sentence length, let one \
+country and, where there is one, severity. Work them in one after another, \
+the way a reporter works a notebook, not the way a table does. A total is \
+context for a specific, not a substitute for one. Rule 4 still binds: \
+describe what a headline or row concerned without naming the people in it. \
+Where a list is empty, say so plainly rather than reaching for an example.
+7. Read like print journalism, not a report. Vary sentence length, let one \
 sentence hand the next its subject, and let the counts land beside the names \
-they belong to. Plain declarative prose only — no headings, no bullet lists, \
+they belong to. Plain declarative prose only: no headings, no bullet lists, \
 no markdown, no datelines, no sign-offs.";
 
 /// Render the facts the model sees. Deterministic, and the exact text the

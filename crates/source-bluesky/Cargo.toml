@@ -32,6 +32,9 @@ tokio-tungstenite = { workspace = true, optional = true }
 [dev-dependencies]
 # `live_probe` only — a manual check against the real firehose.
 tracing-subscriber.workspace = true
+# `test-util` pauses the clock so the connect-timeout test does not wait out
+# the real 15 s bound.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

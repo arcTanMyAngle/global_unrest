@@ -8,10 +8,13 @@ publish.workspace = true
 
 # The user-facing desktop is live-only, so its authorized/keyless live source
 # adapters are included by default. Credentials remain runtime env vars.
+# ACLED is deliberately absent: it is a worker-only source (services/workers
+# `acled-live`), and the desktop no longer builds or polls it.
 [features]
 default = [
-    "acled-live",
     "ucdp-live",
+    "crime-live",
+    "wikipedia-live",
     "noaa-live",
     "ioda-live",
     "bluesky-live",
@@ -21,10 +24,16 @@ default = [
     "video-embed",
     "tiles-live",
 ]
-acled-live = ["dep:source-acled", "source-acled/live"]
-# UCDP GED conflict events (M10): token-gated free access (UCDP_ACCESS_TOKEN);
-# the verified ACLED-analogue for regions ACLED covers thin.
+# UCDP GED conflict events (M10): token-gated free access (UCDP_ACCESS_TOKEN).
+# The desktop's geocoded armed-conflict record — ACLED is worker-only now.
 ucdp-live = ["dep:source-ucdp", "source-ucdp/live"]
+# City police-recorded crime counts (keyless open Socrata portals): city-wide
+# daily totals only, no incident rows; SOCRATA_APP_TOKEN optional.
+crime-live = ["dep:source-crime", "source-crime/live"]
+# Wikipedia "Portal:Current events" (keyless): the volunteer-edited daily
+# rundown — armed conflicts such as the Myanmar civil war, disasters,
+# politics — as country-shaded records with their cited outlets.
+wikipedia-live = ["dep:source-wikipedia", "source-wikipedia/live"]
 # NOAA/NWS active alerts (M5 optional layer): keyless, US coverage.
 noaa-live = ["dep:source-noaa", "source-noaa/live"]
 # IODA internet-outage events (optional layer, keyless): country-precision.
@@ -35,8 +44,8 @@ bluesky-live = ["dep:source-bluesky", "source-bluesky/live"]
 # Telegram public-channel chatter volume (optional layer): aggregate-only,
 # same posture as Bluesky. Needs a one-time interactive login
 # (`cargo run -p source-telegram --features live --example login_setup`)
-# before it activates; without that it stays gracefully "off", same as ACLED
-# without credentials.
+# before it activates; without that it stays gracefully "off", same as UCDP
+# without a token.
 telegram-live = ["dep:source-telegram", "source-telegram/live"]
 # Gemini-written "Daily Events" digests (needs GEMINI_API_KEY). Unlike the
 # source features this one cannot make `daily-digest` optional: the page, the
@@ -83,13 +92,14 @@ renderer.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-source-acled = { workspace = true, optional = true }
 source-bluesky = { workspace = true, optional = true }
+source-crime = { workspace = true, optional = true }
 source-gdelt.workspace = true
 source-ioda = { workspace = true, optional = true }
 source-noaa = { workspace = true, optional = true }
 source-telegram = { workspace = true, optional = true }
 source-ucdp = { workspace = true, optional = true }
+source-wikipedia = { workspace = true, optional = true }
 storage.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -56,7 +56,10 @@ pub fn kind_weight(kind: EventKind) -> f64 {
         EventKind::Protest => weights::KIND_PROTEST,
         EventKind::Disruption => weights::KIND_DISRUPTION,
         EventKind::Other => weights::KIND_OTHER,
-        EventKind::NewsAttention
+        // Never reaches scoring (`EventKind::enters_scoring`); zero is the
+        // same second line of defence as for the non-event families.
+        EventKind::Crime
+        | EventKind::NewsAttention
         | EventKind::Chatter
         | EventKind::Alert
         | EventKind::Measurement => 0.0,

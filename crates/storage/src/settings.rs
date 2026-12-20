@@ -26,6 +26,13 @@ impl SettingsDb {
     }
 
     fn init(conn: Connection) -> Result<Self, StorageError> {
+        // The desktop writes settings from its UI thread, so each write must
+        // be one cheap append rather than a rollback-journal fsync. WAL plus
+        // synchronous=NORMAL stays crash-consistent; at worst the last write
+        // before a power loss is lost. An in-memory database reports
+        // `memory` and ignores the request, which is fine.
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -76,5 +83,27 @@ mod tests {
         // Type change is treated as missing, not an error.
         db.set("zoom", &"not a float").unwrap();
         assert_eq!(db.get::<f32>("zoom").unwrap(), None);
+    }
+
+    #[test]
+    fn file_db_uses_wal_with_normal_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.sqlite");
+        let db = SettingsDb::open(&path).unwrap();
+        let mode: String = db
+            .conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        // NORMAL = 1.
+        let sync: i64 = db
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync, 1);
+        db.set("k", &1u8).unwrap();
+        drop(db);
+        let reopened = SettingsDb::open(&path).unwrap();
+        assert_eq!(reopened.get::<u8>("k").unwrap(), Some(1));
     }
 }

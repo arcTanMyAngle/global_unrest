@@ -15,7 +15,8 @@ pub use settings::SettingsDb;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak, mpsc};
 
 use chrono::Utc;
 use daily_digest::{
@@ -71,6 +72,10 @@ pub enum StorageError {
     Actor(String),
     #[error("corrupt row: {0}")]
     Corrupt(String),
+    /// Another process (usually a second copy of the desktop) holds the
+    /// database file open. DuckDB allows one writer process per file.
+    #[error("database {} is in use by another process", .0.display())]
+    Locked(PathBuf),
 }
 
 /// Result of one ingest batch.
@@ -265,7 +270,7 @@ pub enum CoverageStatus {
     /// The window could not be fetched (transport error, rate limit).
     Failed,
     /// The window was fetched but the provider served only part of it
-    /// (DOC's silent one-slot truncation, docs/GDELT_GEO_GKG.md).
+    /// (DOC's silent one-slot truncation, docs/adr/0002-gdelt-gkg-over-geo.md).
     Truncated,
 }
 
@@ -457,11 +462,23 @@ pub struct DigestDay {
 }
 
 /// Non-blocking reply handle. Poll `try_take` from the UI; `wait` in tests.
-pub struct Reply<T>(mpsc::Receiver<Result<T, StorageError>>);
+///
+/// Dropping a `Reply` before its answer arrives abandons the request: a
+/// read-only command whose `Reply` is gone by the time the actor reaches it
+/// is skipped, not run. The desktop relies on this — replacing a pending
+/// query (a window drag, a filter change, a new cell) drops the old `Reply`,
+/// so a burst of superseded reads costs nothing on the single actor thread
+/// and cannot delay the fresh one, an ingest batch, or shutdown. Writes
+/// always run.
+pub struct Reply<T> {
+    rx: mpsc::Receiver<Result<T, StorageError>>,
+    /// The actor holds a `Weak` to this; it dies with the `Reply`.
+    _listening: Arc<()>,
+}
 
 impl<T> Reply<T> {
     pub fn try_take(&self) -> Option<Result<T, StorageError>> {
-        match self.0.try_recv() {
+        match self.rx.try_recv() {
             Ok(v) => Some(v),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -471,7 +488,7 @@ impl<T> Reply<T> {
     }
 
     pub fn wait(self) -> Result<T, StorageError> {
-        self.0
+        self.rx
             .recv()
             .unwrap_or_else(|e| Err(StorageError::Actor(format!("reply channel dropped: {e}"))))
     }
@@ -480,8 +497,53 @@ impl<T> Reply<T> {
 /// Handle to the storage actor thread. Cloneable; dropping the last clone
 /// shuts the actor down.
 pub struct StorageHandle {
-    tx: mpsc::Sender<Cmd>,
+    tx: mpsc::Sender<Envelope>,
     join: Option<std::thread::JoinHandle<()>>,
+    /// Set by `Drop` before `Shutdown` is queued, so the actor skips the
+    /// read-only commands still ahead of it instead of making close wait on
+    /// answers nobody will read. Queued writes still run.
+    shutting_down: Arc<AtomicBool>,
+}
+
+/// One queued command. `listener` is a weak link to the caller's [`Reply`]
+/// (`None` for fire-and-forget commands); once it is dead, nobody can read
+/// the answer.
+struct Envelope {
+    cmd: Cmd,
+    listener: Option<Weak<()>>,
+}
+
+impl Cmd {
+    /// Read-only commands, which the actor may skip when their answer can no
+    /// longer be read. Everything else changes the database or the disk and
+    /// always runs.
+    fn is_read_only(&self) -> bool {
+        match self {
+            Cmd::TimeExtent { .. }
+            | Cmd::QueryBuckets { .. }
+            | Cmd::QueryPoints { .. }
+            | Cmd::ThemeVocab { .. }
+            | Cmd::TimelineHistogram { .. }
+            | Cmd::AlertCells { .. }
+            | Cmd::RegionDetail { .. }
+            | Cmd::RegionHistory { .. }
+            | Cmd::RegionEvents { .. }
+            | Cmd::IngestLog { .. }
+            | Cmd::CoverageCovered { .. }
+            | Cmd::Baselines { .. }
+            | Cmd::DigestDays { .. }
+            | Cmd::DigestFactsFor { .. }
+            | Cmd::LoadDigest { .. } => true,
+            Cmd::Ingest { .. }
+            | Cmd::SetRetention { .. }
+            | Cmd::PurgeSource { .. }
+            | Cmd::RecordCoverage { .. }
+            | Cmd::ExportParquet { .. }
+            | Cmd::PublishSnapshot { .. }
+            | Cmd::StoreDigest { .. }
+            | Cmd::Shutdown => false,
+        }
+    }
 }
 
 impl StorageHandle {
@@ -498,7 +560,7 @@ impl StorageHandle {
                 if let Some(parent) = p.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                Connection::open(p)?
+                Connection::open(p).map_err(|e| classify_open_error(p, e))?
             }
             None => Connection::open_in_memory()?,
         };
@@ -506,21 +568,41 @@ impl StorageHandle {
         rebuild_if_marked(&conn)?;
         prune_stale_digests(&conn)?;
 
-        let (tx, rx) = mpsc::channel::<Cmd>();
+        let (tx, rx) = mpsc::channel::<Envelope>();
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let actor_shutting_down = Arc::clone(&shutting_down);
         let join = std::thread::Builder::new()
             .name("storage-actor".into())
-            .spawn(move || actor_loop(conn, rx, notifier))
+            .spawn(move || actor_loop(conn, rx, notifier, &actor_shutting_down))
             .map_err(StorageError::Io)?;
         Ok(Self {
             tx,
             join: Some(join),
+            shutting_down,
         })
     }
 
     fn send(&self, cmd: Cmd) {
         // If the actor died the reply channel drops and callers see
         // StorageError::Actor on take/wait.
-        let _ = self.tx.send(cmd);
+        let _ = self.tx.send(Envelope {
+            cmd,
+            listener: None,
+        });
+    }
+
+    /// Queue a command that answers on `rx`, tied to the returned [`Reply`]
+    /// so the actor can tell when the answer is no longer wanted.
+    fn ask<T>(&self, cmd: Cmd, rx: mpsc::Receiver<Result<T, StorageError>>) -> Reply<T> {
+        let listening = Arc::new(());
+        let _ = self.tx.send(Envelope {
+            cmd,
+            listener: Some(Arc::downgrade(&listening)),
+        });
+        Reply {
+            rx,
+            _listening: listening,
+        }
     }
 
     pub fn ingest(
@@ -529,12 +611,14 @@ impl StorageHandle {
         failures: Vec<IngestFailure>,
     ) -> Reply<IngestReport> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::Ingest {
-            events,
-            failures,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::Ingest {
+                events,
+                failures,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// Set the retention cap in days (applied on every subsequent ingest);
@@ -549,16 +633,14 @@ impl StorageHandle {
     /// data without discarding real records.
     pub fn purge_source(&self, source: core_types::SourceId) -> Reply<usize> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::PurgeSource { source, reply });
-        Reply(rx)
+        self.ask(Cmd::PurgeSource { source, reply }, rx)
     }
 
     /// (min, max+1) event timestamp — i.e. a half-open window covering all
     /// data — or None when the store is empty.
     pub fn time_extent(&self) -> Reply<Option<EpochWindow>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::TimeExtent { reply });
-        Reply(rx)
+        self.ask(Cmd::TimeExtent { reply }, rx)
     }
 
     /// Bucket rows in a window. With `themes`, buckets are recomputed over
@@ -570,12 +652,14 @@ impl StorageHandle {
         themes: Option<Vec<String>>,
     ) -> Reply<Vec<RegionBucket>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::QueryBuckets {
-            window,
-            themes,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::QueryBuckets {
+                window,
+                themes,
+                reply,
+            },
+            rx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -588,22 +672,23 @@ impl StorageHandle {
         video_only: bool,
     ) -> Reply<Vec<EventPoint>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::QueryPoints {
-            window,
-            kinds,
-            themes,
-            min_confidence,
-            video_only,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::QueryPoints {
+                window,
+                kinds,
+                themes,
+                min_confidence,
+                video_only,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// Distinct themes across all events with usage counts, most-used first.
     pub fn theme_vocab(&self) -> Reply<Vec<(String, u32)>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::ThemeVocab { reply });
-        Reply(rx)
+        self.ask(Cmd::ThemeVocab { reply }, rx)
     }
 
     /// `(bucket_start, kind) -> count` over the **full** event extent (not
@@ -612,8 +697,7 @@ impl StorageHandle {
     /// window/scrub changes.
     pub fn timeline_histogram(&self) -> Reply<Vec<TimelineHistogramPoint>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::TimelineHistogram { reply });
-        Reply(rx)
+        self.ask(Cmd::TimelineHistogram { reply }, rx)
     }
 
     /// H3 cells carrying NOAA/NWS weather alerts in `window`, with the peak
@@ -624,18 +708,19 @@ impl StorageHandle {
     /// unrest", so nothing else must ever be able to reach it.
     pub fn alert_cells(&self, window: EpochWindow) -> Reply<Vec<AlertCell>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::AlertCells { window, reply });
-        Reply(rx)
+        self.ask(Cmd::AlertCells { window, reply }, rx)
     }
 
     pub fn region_detail(&self, h3_cell: u64, window: EpochWindow) -> Reply<RegionDetail> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::RegionDetail {
-            h3_cell,
-            window,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::RegionDetail {
+                h3_cell,
+                window,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// One cell's stored 6-h buckets over the trailing
@@ -649,12 +734,14 @@ impl StorageHandle {
         until_epoch_s: i64,
     ) -> Reply<Vec<RegionHistoryPoint>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::RegionHistory {
-            h3_cell,
-            until_epoch_s,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::RegionHistory {
+                h3_cell,
+                until_epoch_s,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// One page of a cell's **discrete events** in `window`, newest first.
@@ -671,29 +758,29 @@ impl StorageHandle {
         limit: usize,
     ) -> Reply<RegionEventsPage> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::RegionEvents {
-            h3_cell,
-            window,
-            offset,
-            limit,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::RegionEvents {
+                h3_cell,
+                window,
+                offset,
+                limit,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// Total ingest-log row count plus the most recent `limit` rows.
     pub fn ingest_log(&self, limit: usize) -> Reply<(u64, Vec<IngestLogRow>)> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::IngestLog { limit, reply });
-        Reply(rx)
+        self.ask(Cmd::IngestLog { limit, reply }, rx)
     }
 
     /// Record one coverage window (idempotent: recording the same
     /// (provider, config, version, window, status) twice is a no-op).
     pub fn record_coverage(&self, window: CoverageWindow) -> Reply<()> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::RecordCoverage { window, reply });
-        Reply(rx)
+        self.ask(Cmd::RecordCoverage { window, reply }, rx)
     }
 
     /// The `[start, end)` windows successfully covered (`status = 'ok'`) for a
@@ -706,20 +793,21 @@ impl StorageHandle {
         adapter_version: String,
     ) -> Reply<Vec<EpochWindow>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::CoverageCovered {
-            provider,
-            config_hash,
-            adapter_version,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::CoverageCovered {
+                provider,
+                config_hash,
+                adapter_version,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// The four persisted time-of-day baselines for one cell.
     pub fn baselines(&self, h3_cell: u64) -> Reply<Vec<BaselineDbRow>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::Baselines { h3_cell, reply });
-        Reply(rx)
+        self.ask(Cmd::Baselines { h3_cell, reply }, rx)
     }
 
     /// Export the session to Parquet under `dir` (must not already contain
@@ -729,8 +817,7 @@ impl StorageHandle {
     /// in docs/DATA_MODEL.md).
     pub fn export_parquet(&self, dir: PathBuf) -> Reply<ExportReport> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::ExportParquet { dir, reply });
-        Reply(rx)
+        self.ask(Cmd::ExportParquet { dir, reply }, rx)
     }
 
     /// Publish the current session as a new versioned snapshot under `root`
@@ -746,12 +833,14 @@ impl StorageHandle {
         keep_last: Option<usize>,
     ) -> Reply<PublishReport> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::PublishSnapshot {
-            root,
-            keep_last,
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::PublishSnapshot {
+                root,
+                keep_last,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// The most recent UTC days that have any data, newest first, each tagged
@@ -759,8 +848,7 @@ impl StorageHandle {
     /// picker.
     pub fn digest_days(&self, limit: usize) -> Reply<Vec<DigestDay>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::DigestDays { limit, reply });
-        Reply(rx)
+        self.ask(Cmd::DigestDays { limit, reply }, rx)
     }
 
     /// Everything one day's digest may be generated from.
@@ -772,56 +860,93 @@ impl StorageHandle {
     /// forwarded (CLAUDE.md's no-redistribution rule).
     pub fn digest_facts(&self, day: DayKey) -> Reply<DigestFacts> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::DigestFactsFor { day, reply });
-        Reply(rx)
+        self.ask(Cmd::DigestFactsFor { day, reply }, rx)
     }
 
     /// The cached digest for a day, if one was generated.
     pub fn load_digest(&self, day: DayKey) -> Reply<Option<DayDigest>> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::LoadDigest { day, reply });
-        Reply(rx)
+        self.ask(Cmd::LoadDigest { day, reply }, rx)
     }
 
     /// Cache a generated digest, replacing any existing row for that day.
     pub fn store_digest(&self, digest: DayDigest) -> Reply<()> {
         let (reply, rx) = mpsc::channel();
-        self.send(Cmd::StoreDigest {
-            digest: Box::new(digest),
-            reply,
-        });
-        Reply(rx)
+        self.ask(
+            Cmd::StoreDigest {
+                digest: Box::new(digest),
+                reply,
+            },
+            rx,
+        )
     }
 }
 
 impl Drop for StorageHandle {
     fn drop(&mut self) {
-        let _ = self.tx.send(Cmd::Shutdown);
+        self.shutting_down.store(true, Ordering::Release);
+        self.send(Cmd::Shutdown);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
     }
 }
 
-fn actor_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, notifier: Box<dyn Fn() + Send>) {
+/// Whether the actor should skip `envelope` rather than run it: a read whose
+/// [`Reply`] was dropped before the actor got to it, or any read once the
+/// handle is shutting down. Writes are never skipped.
+fn is_abandoned(envelope: &Envelope, shutting_down: &AtomicBool) -> bool {
+    envelope.cmd.is_read_only()
+        && (shutting_down.load(Ordering::Acquire)
+            || envelope
+                .listener
+                .as_ref()
+                .is_some_and(|l| l.strong_count() == 0))
+}
+
+fn actor_loop(
+    mut conn: Connection,
+    rx: mpsc::Receiver<Envelope>,
+    notifier: Box<dyn Fn() + Send>,
+    shutting_down: &AtomicBool,
+) {
     // Retention cap in days, held by the actor (the connection's owner). `None`
     // keeps everything (fixture default); online mode sets a finite window.
     let mut retention_days: Option<u32> = None;
-    while let Ok(cmd) = rx.recv() {
-        match cmd {
+    // Bumped whenever the actor may have changed the `events` table, so the
+    // theme-filtered score memo below knows when it went stale.
+    let mut data_generation: u64 = 0;
+    let mut theme_cache: Option<ThemeScoreCache> = None;
+    while let Ok(envelope) = rx.recv() {
+        if is_abandoned(&envelope, shutting_down) {
+            // Nobody can read the answer: drop it unrun (its reply sender
+            // with it) and skip the repaint too.
+            continue;
+        }
+        match envelope.cmd {
             Cmd::Ingest {
                 events,
                 failures,
                 reply,
             } => {
-                let _ = reply.send(do_ingest(&conn, &events, &failures, retention_days));
+                let result = do_ingest(&conn, &events, &failures, retention_days);
+                // An error may have left a partial append, so only a clean
+                // no-op tick keeps the generation.
+                if !matches!(&result, Ok(r) if r.inserted == 0 && r.pruned == 0) {
+                    data_generation = data_generation.wrapping_add(1);
+                }
+                let _ = reply.send(result);
             }
             Cmd::SetRetention { days } => {
                 retention_days = days.filter(|d| *d > 0);
                 continue; // no reply, no repaint needed
             }
             Cmd::PurgeSource { source, reply } => {
-                let _ = reply.send(do_purge_source(&mut conn, source));
+                let result = do_purge_source(&mut conn, source);
+                if !matches!(result, Ok(0)) {
+                    data_generation = data_generation.wrapping_add(1);
+                }
+                let _ = reply.send(result);
             }
             Cmd::TimeExtent { reply } => {
                 let _ = reply.send(do_time_extent(&conn));
@@ -831,7 +956,13 @@ fn actor_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, notifier: Box<dyn F
                 themes,
                 reply,
             } => {
-                let _ = reply.send(do_query_buckets(&conn, window, themes.as_deref()));
+                let _ = reply.send(do_query_buckets(
+                    &conn,
+                    &mut theme_cache,
+                    data_generation,
+                    window,
+                    themes.as_deref(),
+                ));
             }
             Cmd::QueryPoints {
                 window,
@@ -932,6 +1063,37 @@ fn actor_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, notifier: Box<dyn F
     }
 }
 
+/// Turn "another process holds this file" into [`StorageError::Locked`] so the
+/// desktop can say "already running" instead of exiting on a raw DuckDB error.
+///
+/// DuckDB reports the conflict differently per platform. On Unix it fails the
+/// `fcntl` lock with a fixed English message. On Windows it opens the file
+/// with no sharing, and the OS text in its message is localised. So the Windows
+/// check reopens the file and looks for the sharing-violation error code.
+fn classify_open_error(path: &std::path::Path, err: duckdb::Error) -> StorageError {
+    if is_lock_conflict(path, &err.to_string()) {
+        StorageError::Locked(path.to_path_buf())
+    } else {
+        StorageError::Duck(err)
+    }
+}
+
+fn is_lock_conflict(path: &std::path::Path, message: &str) -> bool {
+    if message.contains("Could not set lock on file") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33).
+        if let Err(e) = std::fs::OpenOptions::new().read(true).open(path) {
+            return matches!(e.raw_os_error(), Some(32 | 33));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    false
+}
+
 fn migrate(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_version (
@@ -966,6 +1128,35 @@ fn u64_from_db(v: i64) -> u64 {
     v as u64
 }
 
+/// Ids per `IN (...)` lookup chunk when deduplicating an ingest batch.
+const DEDUP_LOOKUP_CHUNK: usize = 1000;
+
+/// The subset of `events`' ids already stored, found by a batch-scoped
+/// primary-key lookup rather than a scan of every stored id. The ids are
+/// integers formatted into the query text, so there is nothing to escape.
+fn existing_event_ids(
+    conn: &Connection,
+    events: &[GeoTemporalEvent],
+) -> Result<HashSet<u64>, StorageError> {
+    let mut ids: Vec<i64> = events.iter().map(|e| u64_to_db(e.id)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut existing = HashSet::new();
+    for chunk in ids.chunks(DEDUP_LOOKUP_CHUNK) {
+        let list = chunk
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut stmt = conn.prepare(&format!("SELECT id FROM events WHERE id IN ({list})"))?;
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        for row in rows {
+            existing.insert(u64_from_db(row?));
+        }
+    }
+    Ok(existing)
+}
+
 fn do_ingest(
     conn: &Connection,
     events: &[GeoTemporalEvent],
@@ -973,15 +1164,9 @@ fn do_ingest(
     retention_days: Option<u32>,
 ) -> Result<IngestReport, StorageError> {
     // Idempotent re-ingest: drop events whose id is already present.
-    // (The appender has no ON CONFLICT path, so dedup up front.)
-    let mut existing: HashSet<u64> = HashSet::new();
-    {
-        let mut stmt = conn.prepare("SELECT id FROM events")?;
-        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-        for row in rows {
-            existing.insert(u64_from_db(row?));
-        }
-    }
+    // (The appender has no ON CONFLICT path, so dedup up front.) Only the
+    // batch's own ids are looked up, never the whole events table.
+    let existing = existing_event_ids(conn, events)?;
 
     let mut inserted = 0usize;
     let mut duplicates = 0usize;
@@ -1383,44 +1568,125 @@ fn read_score_events_since(
         ),
     };
     let mut stmt = conn.prepare(&sql)?;
-    let map_row = |r: &duckdb::Row<'_>| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, i64>(5)?,
-            r.get::<_, f32>(6)?,
-            r.get::<_, Option<f32>>(7)?,
-            r.get::<_, String>(8)?,
-            r.get::<_, String>(9)?,
-            r.get::<_, String>(10)?,
-        ))
-    };
     let rows = match since {
-        None => stmt.query_map([], map_row)?,
-        Some(t) => stmt.query_map(params![t, t], map_row)?,
+        None => stmt.query_map([], score_row)?,
+        Some(t) => stmt.query_map(params![t, t], score_row)?,
     };
     let mut out = Vec::new();
     for row in rows {
-        let (cell, ts, family, kind, volume, sources, conf, severity, precision, themes, outlets) =
-            row?;
-        out.push(analytics::ScoreEvent {
-            h3_cell: u64_from_db(cell),
-            ts_epoch_s: ts,
-            family: parse_family(&family)?,
-            kind: parse_kind(&kind)?,
-            volume_count: volume.max(0) as u32,
-            distinct_source_count: sources.max(0) as u32,
-            location_confidence: conf,
-            severity,
-            renders_as_point: parse_precision(&precision)?.renders_as_point(),
-            themes: serde_json::from_str(&themes).unwrap_or_default(),
-            outlet_domains: serde_json::from_str(&outlets).unwrap_or_default(),
-        });
+        out.push(score_event(row?)?);
     }
     Ok(out)
+}
+
+/// One [`SCORE_EVENT_COLS`] row as read, before parsing.
+type ScoreRow = (
+    i64,
+    i64,
+    String,
+    String,
+    i64,
+    i64,
+    f32,
+    Option<f32>,
+    String,
+    String,
+    String,
+);
+
+fn score_row(r: &duckdb::Row<'_>) -> duckdb::Result<ScoreRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+    ))
+}
+
+fn score_event(row: ScoreRow) -> Result<analytics::ScoreEvent, StorageError> {
+    let (cell, ts, family, kind, volume, sources, conf, severity, precision, themes, outlets) = row;
+    Ok(analytics::ScoreEvent {
+        h3_cell: u64_from_db(cell),
+        ts_epoch_s: ts,
+        family: parse_family(&family)?,
+        kind: parse_kind(&kind)?,
+        volume_count: volume.max(0) as u32,
+        distinct_source_count: sources.max(0) as u32,
+        location_confidence: conf,
+        severity,
+        renders_as_point: parse_precision(&precision)?.renders_as_point(),
+        themes: serde_json::from_str(&themes).unwrap_or_default(),
+        outlet_domains: serde_json::from_str(&outlets).unwrap_or_default(),
+    })
+}
+
+/// Read the scoring columns of every event carrying one of `themes` (sorted,
+/// deduplicated), across the whole table.
+///
+/// The `themes` column holds the JSON array `serde_json` wrote at ingest, so a
+/// `LIKE` on each theme's own JSON encoding is a cheap superset pre-filter
+/// pushed into DuckDB; the exact membership test runs after parsing. A
+/// recompute therefore parses only candidate rows, not the whole table.
+fn read_theme_score_events(
+    conn: &Connection,
+    themes: &[String],
+) -> Result<Vec<analytics::ScoreEvent>, StorageError> {
+    #[cfg(test)]
+    THEME_RESCORES.with(|n| n.set(n.get() + 1));
+    if themes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let clause = vec!["themes LIKE ? ESCAPE '\\'"; themes.len()].join(" OR ");
+    let sql = format!("SELECT {SCORE_EVENT_COLS} FROM events WHERE {clause}");
+    let patterns: Vec<String> = themes
+        .iter()
+        .map(|t| {
+            let json = serde_json::to_string(t).unwrap_or_default();
+            let mut pat = String::with_capacity(json.len() + 2);
+            pat.push('%');
+            for ch in json.chars() {
+                if matches!(ch, '\\' | '%' | '_') {
+                    pat.push('\\');
+                }
+                pat.push(ch);
+            }
+            pat.push('%');
+            pat
+        })
+        .collect();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(duckdb::params_from_iter(patterns.iter()), score_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let ev = score_event(row?)?;
+        if ev.themes.iter().any(|t| themes.contains(t)) {
+            out.push(ev);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the theme-filtered view re-read and re-scored events
+    /// on this thread (tests call `do_query_buckets` on their own thread).
+    static THEME_RESCORES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The actor's memo of the theme-filtered map view: the full-history scoring
+/// of one theme set, valid while the `events` table is at `generation`.
+/// Scrubbing, playback and filter toggles then only trim this to a window.
+struct ThemeScoreCache {
+    themes: Vec<String>,
+    generation: u64,
+    buckets: Vec<RegionBucket>,
 }
 
 fn do_time_extent(conn: &Connection) -> Result<Option<EpochWindow>, StorageError> {
@@ -1437,21 +1703,43 @@ fn do_time_extent(conn: &Connection) -> Result<Option<EpochWindow>, StorageError
 
 fn do_query_buckets(
     conn: &Connection,
+    cache: &mut Option<ThemeScoreCache>,
+    generation: u64,
     window: EpochWindow,
     themes: Option<&[String]>,
 ) -> Result<Vec<RegionBucket>, StorageError> {
     let Some(themes) = themes else {
         return select_buckets(conn, window, None);
     };
-    // Theme-filtered view: re-run the scoring pipeline over only the events
+    // Theme-filtered view: run the scoring pipeline over only the events
     // carrying a selected theme (full history, so the theme's baselines and
-    // spike stay meaningful), then trim to the window.
-    let mut events = read_score_events_since(conn, None)?;
-    events.retain(|ev| ev.themes.iter().any(|t| themes.contains(t)));
+    // spike stay meaningful), then trim to the window. The scoring depends
+    // on the theme set and the table, never on the window, so it is memoized
+    // until either changes.
+    let mut key = themes.to_vec();
+    key.sort_unstable();
+    key.dedup();
+    let fresh = cache
+        .as_ref()
+        .is_some_and(|c| c.generation == generation && c.themes == key);
+    if !fresh {
+        // Drop the stale memo first so a failed read cannot leave it behind.
+        *cache = None;
+        let events = read_theme_score_events(conn, &key)?;
+        *cache = Some(ThemeScoreCache {
+            themes: key,
+            generation,
+            buckets: analytics::score_buckets(&events).buckets,
+        });
+    }
     let from = bucket_start_epoch(window.0);
-    let mut buckets = analytics::score_buckets(&events).buckets;
-    buckets.retain(|b| b.bucket_start >= from && b.bucket_start < window.1);
-    Ok(buckets)
+    Ok(cache
+        .as_ref()
+        .map_or(&[][..], |c| c.buckets.as_slice())
+        .iter()
+        .filter(|b| b.bucket_start >= from && b.bucket_start < window.1)
+        .copied()
+        .collect())
 }
 
 fn do_theme_vocab(conn: &Connection) -> Result<Vec<(String, u32)>, StorageError> {
@@ -2226,6 +2514,16 @@ fn do_digest_days(conn: &Connection, limit: usize) -> Result<Vec<DigestDay>, Sto
     Ok(out)
 }
 
+/// Daily Events place lists name only rows with a place and a known country:
+/// an unlocated record, or a located one whose country is unknown, is still
+/// counted in the totals but is never listed as a place.
+const PLACE_KNOWN: &str = "AND location_precision <> 'unlocated' AND country_iso <> ''";
+
+/// The country tag on a Daily Events headline or notable row. Spelled out,
+/// not `???`, so the model is told the country is unknown rather than left
+/// to guess one from the headline.
+const COUNTRY_TAG: &str = "coalesce(nullif(country_iso, ''), 'country unknown')";
+
 fn do_digest_facts(conn: &Connection, day: DayKey) -> Result<DigestFacts, StorageError> {
     let (from, to) = day.window();
     Ok(DigestFacts {
@@ -2247,11 +2545,15 @@ fn digest_attention(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
 
+    // Unlocated articles (an unrecognised DOC `sourcecountry`) count in the
+    // totals above and the outlet set below, but they name no place, so they
+    // are not a "place" here. Neither is a located row with no known country
+    // (a GKG mention whose FIPS code is unmapped).
     let mut top_places = Vec::new();
     {
         let mut stmt = conn.prepare(&format!(
-            "SELECT coalesce(country_iso, '???'), count(*), coalesce(sum(volume_count), 0)
-             FROM events {WHERE}
+            "SELECT country_iso, count(*), coalesce(sum(volume_count), 0)
+             FROM events {WHERE} {PLACE_KNOWN}
              GROUP BY 1
              ORDER BY 3 DESC, 2 DESC, 1
              LIMIT ?"
@@ -2295,7 +2597,7 @@ fn digest_attention(
     let mut headlines = Vec::new();
     {
         let mut stmt = conn.prepare(&format!(
-            "SELECT coalesce(country_iso, '???'), source, headline, outlet_domains
+            "SELECT {COUNTRY_TAG}, source, headline, outlet_domains
              FROM events {WHERE} AND headline IS NOT NULL
              ORDER BY volume_count DESC, ts_epoch_s DESC
              LIMIT ?"
@@ -2387,8 +2689,8 @@ fn digest_events(conn: &Connection, window: EpochWindow) -> Result<EventFacts, S
     let mut top_places = Vec::new();
     {
         let mut stmt = conn.prepare(&format!(
-            "SELECT coalesce(country_iso, '???'), count(*)
-             FROM events {WHERE}
+            "SELECT country_iso, count(*)
+             FROM events {WHERE} {PLACE_KNOWN}
              GROUP BY 1
              ORDER BY 2 DESC, 1
              LIMIT ?"
@@ -2421,7 +2723,7 @@ fn digest_events(conn: &Connection, window: EpochWindow) -> Result<EventFacts, S
     let mut notable = Vec::new();
     {
         let mut stmt = conn.prepare(&format!(
-            "SELECT coalesce(country_iso, '???'), kind, source, headline,
+            "SELECT {COUNTRY_TAG}, kind, source, headline,
                     max(severity), count(*)
              FROM events {WHERE}
              GROUP BY 1, 2, 3, 4
@@ -2590,7 +2892,7 @@ pub fn partition_normalized<S: core_types::SignalSource>(
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    use core_types::{BUCKET_SECS, SourceId, event_id};
+    use core_types::{BUCKET_SECS, SourceId, UNLOCATED_H3_CELL, event_id};
 
     fn sample_event(seq: u32, kind: EventKind, hour: u32, cell: u64) -> GeoTemporalEvent {
         let ts = Utc.with_ymd_and_hms(2026, 6, 1, hour, 30, 0).unwrap();
@@ -2642,6 +2944,83 @@ mod tests {
 
     fn open_mem() -> StorageHandle {
         StorageHandle::open(None, Box::new(|| {})).unwrap()
+    }
+
+    /// An in-memory store whose actor parks inside the notifier after its
+    /// first command until `gate` is sent to, so a test can queue commands
+    /// behind it deterministically. Returns the handle, the gate, and the
+    /// running count of notifier calls (one per command actually run).
+    fn open_gated() -> (
+        StorageHandle,
+        mpsc::Sender<()>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicUsize;
+        let (gate, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let store = StorageHandle::open(
+            None,
+            Box::new(move || {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _ = gate_rx.lock().unwrap().recv();
+                }
+            }),
+        )
+        .unwrap();
+        // The first command parks the actor; everything queued after it
+        // waits until the gate opens. A write, so dropping its reply here
+        // cannot get it skipped.
+        drop(store.record_coverage(coverage("gate", 0, CoverageStatus::Ok)));
+        (store, gate, runs)
+    }
+
+    #[test]
+    fn superseded_reads_are_skipped_but_writes_still_run() {
+        let (store, gate, runs) = open_gated();
+        let window = (0, i64::MAX / 2);
+
+        // A burst of reads whose replies the caller dropped (the desktop
+        // replacing a pending query), around one write whose reply was also
+        // dropped, then one read still wanted.
+        drop(store.query_buckets(window, None));
+        drop(store.query_points(window, None, None, 0.0, false));
+        drop(store.alert_cells(window));
+        drop(store.ingest(vec![sample_event(1, EventKind::Protest, 10, 0x1)], vec![]));
+        drop(store.region_detail(0x1, window));
+        let wanted = store.query_points(window, None, None, 0.0, false);
+        gate.send(()).unwrap();
+
+        // The write ran even though nobody kept its reply; the wanted read
+        // sees its row.
+        assert_eq!(wanted.wait().unwrap().len(), 1);
+        // Joining the actor makes the notifier count final. Run: the parking
+        // command, the ingest, the wanted read. The four abandoned reads
+        // never executed (no notifier call either).
+        drop(store);
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn shutdown_skips_queued_reads_and_finishes_queued_writes() {
+        let (store, gate, _runs) = open_gated();
+        let window = (0, i64::MAX / 2);
+        let read = store.query_buckets(window, None);
+        let write = store.ingest(vec![sample_event(2, EventKind::Protest, 10, 0x1)], vec![]);
+
+        let flag = Arc::clone(&store.shutting_down);
+        let dropper = std::thread::spawn(move || drop(store));
+        while !flag.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        gate.send(()).unwrap();
+        dropper.join().unwrap();
+
+        // The read was skipped (its sender dropped unanswered); the write ran.
+        assert!(matches!(read.wait(), Err(StorageError::Actor(_))));
+        assert_eq!(write.wait().unwrap().inserted, 1);
     }
 
     fn coverage(provider: &str, start: i64, status: CoverageStatus) -> CoverageWindow {
@@ -3022,6 +3401,38 @@ mod tests {
     }
 
     #[test]
+    fn ingest_dedup_is_batch_scoped_across_lookup_chunks() {
+        let store = open_mem();
+        let make = |seq: u32| {
+            let mut e = sample_event(seq, EventKind::NewsAttention, 7, 100);
+            e.id = event_id(SourceId::Fixtures, &format!("dedup-{seq}"));
+            e.source_event_id = format!("dedup-{seq}");
+            e
+        };
+        // More than one lookup chunk, plus an id with the high bit set (a
+        // negative BIGINT once stored).
+        let n = (DEDUP_LOOKUP_CHUNK + 5) as u32;
+        let mut first: Vec<_> = (0..n).map(make).collect();
+        let mut high = make(n);
+        high.id = u64::MAX - 1;
+        first.push(high.clone());
+        let r = store.ingest(first.clone(), vec![]).wait().unwrap();
+        assert_eq!(r.inserted, first.len());
+        assert_eq!(r.duplicates, 0);
+
+        // Mixed batch: every stored id, the high id again, an in-batch
+        // repeat, and two genuinely new events.
+        let mut second = first.clone();
+        second.push(high);
+        second.push(make(n + 1));
+        second.push(make(n + 1));
+        second.push(make(n + 2));
+        let r2 = store.ingest(second, vec![]).wait().unwrap();
+        assert_eq!(r2.inserted, 2);
+        assert_eq!(r2.duplicates, first.len() + 2);
+    }
+
+    #[test]
     fn retention_prunes_old_events_but_keeps_recent_baselines_warm() {
         let store = open_mem();
         // 40 days of daily attention at one cell: 2 records/day in the 06–12
@@ -3121,6 +3532,134 @@ mod tests {
             .unwrap();
         assert_eq!(protests.len(), 2);
         assert!(protests.iter().all(|p| p.kind == EventKind::Protest));
+    }
+
+    /// A GDELT DOC article whose `sourcecountry` was not recognised: kept,
+    /// but with no place (M9.1 A3).
+    fn unlocated_doc_article(seq: u32, hour: u32) -> GeoTemporalEvent {
+        let mut e = sample_event(seq, EventKind::NewsAttention, hour, UNLOCATED_H3_CELL);
+        e.id = event_id(SourceId::Gdelt, &format!("doc-{seq}"));
+        e.source = SourceId::Gdelt;
+        e.source_event_id = format!("doc-{seq}");
+        e.location_role = LocationRole::PublisherOrigin;
+        e.location_precision = LocationPrecision::Unlocated;
+        e.location_confidence = 0.0;
+        e.lat = 0.0;
+        e.lon = 0.0;
+        e.country_iso = String::new();
+        e.admin1 = None;
+        e.volume_count = 1;
+        e.distinct_source_count = 1;
+        e.validate().expect("a valid unlocated record");
+        e
+    }
+
+    #[test]
+    fn unlocated_records_are_neither_points_nor_regions() {
+        let store = open_mem();
+        let located = sample_event(50, EventKind::NewsAttention, 3, 500);
+        store
+            .ingest(
+                vec![
+                    located,
+                    unlocated_doc_article(51, 3),
+                    unlocated_doc_article(52, 4),
+                ],
+                vec![],
+            )
+            .wait()
+            .unwrap();
+        let day = Utc
+            .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp();
+        let window = (day, day + 86_400);
+
+        // Stored, not discarded.
+        let histogram = store.timeline_histogram().wait().unwrap();
+        assert_eq!(histogram.iter().map(|p| p.count).sum::<u32>(), 3);
+
+        // No point: only the city-precision record comes back.
+        let points = store
+            .query_points(window, None, None, 0.0, false)
+            .wait()
+            .unwrap();
+        assert_eq!(points.len(), 1);
+        assert!(points.iter().all(|p| p.precision.is_located()));
+
+        // No region, on the persisted path and the theme-filtered re-score
+        // alike: one bucket for the located record's cell, nothing for the
+        // sentinel, and the located bucket counts only its own record.
+        for themes in [None, Some(vec!["protest".to_owned()])] {
+            let buckets = store.query_buckets(window, themes).wait().unwrap();
+            assert_eq!(buckets.len(), 1, "{buckets:?}");
+            assert_eq!(buckets[0].h3_cell, 500);
+            assert_eq!(buckets[0].attention_count, 1);
+            assert!(buckets.iter().all(|b| b.h3_cell != UNLOCATED_H3_CELL));
+        }
+
+        // Daily Events: still media attention in the totals, but never a place.
+        let facts = store
+            .digest_facts(DayKey::parse(DIGEST_DAY).unwrap())
+            .wait()
+            .unwrap();
+        assert_eq!(facts.attention.records, 3);
+        assert!(
+            facts
+                .attention
+                .top_places
+                .iter()
+                .all(|p| !p.country_iso.is_empty())
+        );
+        assert_eq!(
+            facts
+                .attention
+                .top_places
+                .iter()
+                .map(|p| p.records)
+                .sum::<u64>(),
+            1
+        );
+        // Their headlines go to the model tagged as country-unknown, never
+        // with an empty or cryptic country.
+        assert!(
+            facts
+                .attention
+                .headlines
+                .iter()
+                .any(|h| h.country_iso == "country unknown")
+        );
+        assert!(
+            facts
+                .attention
+                .headlines
+                .iter()
+                .all(|h| !h.country_iso.is_empty())
+        );
+    }
+
+    #[test]
+    fn unlocated_event_records_are_never_a_daily_events_place() {
+        // Defence in depth: only DOC emits `Unlocated` today, but the event
+        // half filters it too, so a future source cannot list "" as a place.
+        let store = open_mem();
+        let mut unlocated = unlocated_doc_article(60, 3);
+        unlocated.family = SignalFamily::RecordedEvent;
+        unlocated.kind = EventKind::Protest;
+        unlocated.source = SourceId::Fixtures;
+        unlocated.validate().unwrap();
+        store.ingest(vec![unlocated], vec![]).wait().unwrap();
+
+        let facts = store
+            .digest_facts(DayKey::parse(DIGEST_DAY).unwrap())
+            .wait()
+            .unwrap();
+        assert_eq!(facts.events.records, 1);
+        assert!(
+            facts.events.top_places.is_empty(),
+            "{:?}",
+            facts.events.top_places
+        );
     }
 
     #[test]
@@ -3556,6 +4095,31 @@ mod tests {
         let store = StorageHandle::open(Some(path), Box::new(|| {})).unwrap();
         let extent = store.time_extent().wait().unwrap();
         assert!(extent.is_some());
+    }
+
+    #[test]
+    fn unix_lock_message_is_classified_as_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.duckdb");
+        let msg = "IO Error: Could not set lock on file \"x.duckdb\": Conflicting lock is held";
+        assert!(is_lock_conflict(&path, msg));
+        assert!(!is_lock_conflict(&path, "IO Error: disk full"));
+    }
+
+    /// Windows: DuckDB opens the file with no sharing, so a second open of
+    /// the same file fails even inside one process. That must surface as
+    /// `Locked`, not a raw DuckDB error.
+    #[cfg(windows)]
+    #[test]
+    fn second_open_of_a_held_database_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("held.duckdb");
+        let _first = StorageHandle::open(Some(path.clone()), Box::new(|| {})).unwrap();
+        match StorageHandle::open(Some(path.clone()), Box::new(|| {})) {
+            Err(StorageError::Locked(p)) => assert_eq!(p, path),
+            Err(e) => panic!("expected Locked, got {e}"),
+            Ok(_) => panic!("second open of a held database succeeded"),
+        }
     }
 
     /// Retag a sample event onto a real source so the digest's licence filter
@@ -4123,6 +4687,139 @@ mod tests {
                 .len(),
             7,
             "a second open must not duplicate or drop rows"
+        );
+    }
+
+    /// Theme-filtered events for the memo tests: two days, three cells, a mix
+    /// of theme sets (one with a LIKE wildcard character in it).
+    fn themed_events(first_seq: u32) -> Vec<GeoTemporalEvent> {
+        let theme_sets: [&[&str]; 4] = [
+            &["protest", "labor"],
+            &["flood"],
+            &["civil_unrest", "protest"],
+            &["labor"],
+        ];
+        let mut out = Vec::new();
+        for i in 0..24u32 {
+            let seq = first_seq + i;
+            let mut e = sample_event(seq, EventKind::Protest, i % 24, 600 + u64::from(i % 3));
+            if i >= 12 {
+                e.ts_utc += chrono::Duration::days(1);
+                e.ingested_at = e.ts_utc;
+            }
+            e.themes = theme_sets[(i % 4) as usize]
+                .iter()
+                .map(|t| (*t).to_owned())
+                .collect();
+            out.push(e);
+        }
+        out
+    }
+
+    /// The pre-memo implementation: full-table read, Rust-side filter, score,
+    /// trim. The memoized path must agree with it exactly.
+    fn theme_buckets_reference(
+        conn: &Connection,
+        window: EpochWindow,
+        themes: &[String],
+    ) -> Vec<RegionBucket> {
+        let mut events = read_score_events_since(conn, None).unwrap();
+        events.retain(|ev| ev.themes.iter().any(|t| themes.contains(t)));
+        let from = bucket_start_epoch(window.0);
+        let mut buckets = analytics::score_buckets(&events).buckets;
+        buckets.retain(|b| b.bucket_start >= from && b.bucket_start < window.1);
+        buckets
+    }
+
+    #[test]
+    fn theme_buckets_are_memoized_per_theme_set_and_generation() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        do_ingest(&conn, &themed_events(0), &[], None).unwrap();
+        let day = Utc
+            .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp();
+        let windows = [(day, day + 43_200), (day + 43_200, day + 2 * 86_400)];
+        let rescores = || THEME_RESCORES.with(std::cell::Cell::get);
+        let mut cache = None;
+        let mut generation = 0u64;
+
+        let themes = vec!["protest".to_owned(), "civil_unrest".to_owned()];
+        let start = rescores();
+        for window in windows {
+            let got =
+                do_query_buckets(&conn, &mut cache, generation, window, Some(&themes)).unwrap();
+            assert!(!got.is_empty());
+            assert_eq!(got, theme_buckets_reference(&conn, window, &themes));
+        }
+        // Same set in another order (and with a duplicate) is the same key.
+        let reordered = vec![
+            "civil_unrest".to_owned(),
+            "protest".to_owned(),
+            "protest".to_owned(),
+        ];
+        do_query_buckets(&conn, &mut cache, generation, windows[0], Some(&reordered)).unwrap();
+        assert_eq!(
+            rescores() - start,
+            1,
+            "two windows, one theme set: one read"
+        );
+
+        // The wildcard character in a theme is matched literally, and a
+        // different theme set recomputes.
+        let unrest = vec!["civil_unrest".to_owned()];
+        let got =
+            do_query_buckets(&conn, &mut cache, generation, windows[1], Some(&unrest)).unwrap();
+        assert_eq!(got, theme_buckets_reference(&conn, windows[1], &unrest));
+        assert!(!got.is_empty());
+        assert_eq!(rescores() - start, 2);
+
+        // New rows bump the generation; the next query rereads and sees them.
+        do_ingest(&conn, &themed_events(100), &[], None).unwrap();
+        generation += 1;
+        for window in windows {
+            let got =
+                do_query_buckets(&conn, &mut cache, generation, window, Some(&unrest)).unwrap();
+            assert_eq!(got, theme_buckets_reference(&conn, window, &unrest));
+        }
+        assert_eq!(rescores() - start, 3, "one reread after the ingest");
+
+        // No theme filter never touches the memo's read path.
+        do_query_buckets(&conn, &mut cache, generation, windows[0], None).unwrap();
+        assert_eq!(rescores() - start, 3);
+    }
+
+    #[test]
+    fn theme_buckets_follow_ingest_and_purge_through_the_actor() {
+        let store = open_mem();
+        let day = Utc
+            .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp();
+        let window = (day, day + 2 * 86_400);
+        let flood = || Some(vec!["flood".to_owned()]);
+        let count = |b: &[RegionBucket]| b.iter().map(|b| b.event_count).sum::<u32>();
+
+        store.ingest(themed_events(0), vec![]).wait().unwrap();
+        let before = store.query_buckets(window, flood()).wait().unwrap();
+        // A no-op tick keeps the memo and the answer.
+        store.ingest(vec![], vec![]).wait().unwrap();
+        assert_eq!(store.query_buckets(window, flood()).wait().unwrap(), before);
+
+        // An ingest that inserts rows must invalidate it.
+        store.ingest(themed_events(100), vec![]).wait().unwrap();
+        let after = store.query_buckets(window, flood()).wait().unwrap();
+        assert_eq!(count(&after), 2 * count(&before), "{before:?} vs {after:?}");
+
+        // So must a purge that deletes rows.
+        assert!(store.purge_source(SourceId::Fixtures).wait().unwrap() > 0);
+        assert!(
+            store
+                .query_buckets(window, flood())
+                .wait()
+                .unwrap()
+                .is_empty()
         );
     }
 }

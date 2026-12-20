@@ -77,7 +77,13 @@ The highest-leverage batch: makes *time* and *anomaly* readable at a glance.
    - *Impl:* the bucket query already returns spike scores; draw epaint
      circle strokes (radius eased by `ctx.request_repaint_after` ticks,
      alpha ∝ score), capped at the top-N (e.g. 40) to bound cost. Toggle in
-     the top bar; legend entry.
+     the top bar; legend entry. The pulse ticks at 100 ms only while the
+     window is focused and not minimized or occluded
+     (`renderer::halo_repaint_interval`); otherwise the rings sit still at
+     mid radius and request no repaint, so an idle app goes idle. On
+     Windows, winit 0.30 never reports occlusion, so a window covered by
+     another app goes still because it lost focus, not because it is
+     occluded; the occlusion check only matters on platforms that report it.
    - *Accept:* halos appear only on above-threshold, warm-baseline cells;
      perf smoke unchanged.
 3. **Severity-weighted markers.** Marker size interpolates with `severity`
@@ -201,6 +207,12 @@ The highest-leverage batch: makes *time* and *anomaly* readable at a glance.
   a *screenshot* attribute a marker to Telegram vs Bluesky; both are
   `NewsAttention`, so before this they were pixel-identical and every GUI
   verification had to fall back to a database query.
+- **Wikipedia current events shade countries.** Items are country
+  precision, so they use the region glyph path with NOAA and IODA and never
+  draw a point; their story name leads the label in the inspector.
+- **City crime is a lime hexagon.** Its own glyph keeps police-recorded
+  totals visually apart from protest/conflict markers; the hexagon's
+  circumradius is pinned so it stays equal-area with the other glyphs.
 - **The glyphs are equal-area, not equal-extent.** Size is the severity
   channel, so a triangle and a diamond at one severity must read as the same
   size; sizing by half-extent would leak shape into the size channel. A unit

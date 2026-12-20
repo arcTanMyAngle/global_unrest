@@ -6,10 +6,14 @@ topology, and docs/SAFETY_AND_PRIVACY.md before changing a data boundary.
 
 ## Current state
 
-M1-M7 and visualization V1-V3 are shipped. The desktop is live-data-only and
-uses GDELT, ACLED, UCDP GED, NOAA/NWS, IODA, Bluesky aggregate chatter,
-Telegram aggregate chatter, an opt-in Daily Events digest, and an on-demand
-Media page.
+M1-M9, visualization V1-V3, and basemap Phases 1-2 are shipped; of M9.1, A4
+(coverage ledger) is done and A3 is open; M10 is partly shipped. The project
+is heading to a final v1.0.0 release (docs/ROADMAP.md "Finish line"). The
+desktop is live-data-only and
+uses GDELT, UCDP GED, Wikipedia Portal:Current events, city crime counts,
+NOAA/NWS, IODA, Bluesky aggregate chatter, Telegram aggregate chatter, an
+opt-in Daily Events rundown, and an on-demand Media page. ACLED is
+worker/API-only; the desktop no longer builds or polls it.
 Fixtures remain deterministic tests and the worker/service smoke input; the
 desktop does not load them.
 
@@ -21,7 +25,7 @@ cached result remains readable without either.
 
 The Media page is also separate from sources and storage. A person explicitly
 chooses one place, optional topic, and bounded time window to find public
-video via GDELT, Bluesky, and, when configured, Telegram. Results are kept
+video via GDELT and, when configured, Telegram. Results are kept
 only in app memory until the next search or exit; public social posts are
 labelled unverified.
 
@@ -59,6 +63,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p source-acled --features live
 cargo test -p source-ucdp --features live
+cargo test -p source-crime --features live
+cargo test -p source-wikipedia --features live
 cargo test -p source-noaa --features live
 cargo test -p source-ioda --features live
 cargo test -p source-bluesky --features live
@@ -67,10 +73,14 @@ cargo test -p media-search --features live
 cargo deny check
 ~~~
 
+`scripts/gates.ps1` runs this list (`-Matrix` adds the no-default-features
+union below) and prints a compact PASS/FAIL table; agents should use it and
+read `target/gates/<step>.log` only for a failed step.
+
 Feature-wiring changes also need no-default-features coverage:
 
 ~~~sh
-cargo test -p global-signal-desktop -p workers --no-default-features --features "acled-live,ucdp-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
+cargo test -p global-signal-desktop -p workers --no-default-features --features "workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
 ~~~
 
 The CI workflow runs each source feature separately, the desktop-only
@@ -87,7 +97,10 @@ not perform the final link.
 - The storage actor owns the sole DuckDB connection. Do not share that
   connection across threads or processes.
 - The ingest worker has its own current-thread Tokio runtime and sends
-  normalized batches to the UI. The UI hands batches to storage.
+  normalized batches to the UI. The UI hands batches to storage. Each source
+  runs as its own lane with at most one fetch in flight, so a slow source
+  never blocks another or a control message; pause lets an in-flight fetch
+  finish (cancelling Telegram mid-sweep double-counts), shutdown drops it.
 - The Digest worker calls Google Gemini only after an explicit request and
   never opens storage itself.
 - The Media worker has no cadence. It handles one user-directed lookup at a
@@ -96,9 +109,8 @@ not perform the final link.
   database as valid.
 
 The desktop source cadences are: GDELT 15 minutes, NOAA 10 minutes, IODA and
-Telegram 15 minutes, ACLED 12 hours, UCDP 24 hours, and Bluesky completed
-aggregate windows
-every 5 minutes. Media search is never scheduled; LES_ONLINE pauses scheduled
+Telegram 15 minutes, Wikipedia current events hourly, city crime 12 hours,
+UCDP 24 hours, and Bluesky completed aggregate windows every 5 minutes. Media search is never scheduled; LES_ONLINE pauses scheduled
 ingest, not a person clicking Search.
 
 ## Services
@@ -121,9 +133,9 @@ worker and supports LES_API_BIND plus private-only LES_API_ALLOW_ACLED.
 | core-types | Pure domain types, source contracts, and safe video/embed classification. |
 | geo-utils | H3, projection, antimeridian, country/city indexes. |
 | source-fixtures | Deterministic fixtures and generator. |
-| source-gdelt, source-acled, source-ucdp, source-noaa, source-ioda | Normalization and live adapters for their respective sources. |
+| source-gdelt, source-acled, source-ucdp, source-crime, source-wikipedia, source-noaa, source-ioda | Normalization and live adapters for their respective sources. |
 | chatter, source-bluesky, source-telegram | Aggregate-only social-chatter ingest pipeline; Telegram also has the bounded, on-demand media leg. |
-| media-search | Pure query/result types plus feature-gated GDELT/Bluesky public-video lookup. Not a SignalSource and has no storage. |
+| media-search | Pure query/result types plus feature-gated GDELT public-video lookup. Not a SignalSource and has no storage. |
 | analytics | Bucket scoring, baselines, spikes, divergence. |
 | storage | DuckDB actor, migrations, queries, exports, snapshots. |
 | daily-digest | Bounded day facts, schema, parsing, optional Google Gemini transport. |

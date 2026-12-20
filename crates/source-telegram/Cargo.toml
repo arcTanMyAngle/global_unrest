@@ -20,7 +20,6 @@ publish.workspace = true
 [features]
 default = []
 live = [
-    "dep:tokio",
     "dep:grammers-client",
     "dep:grammers-session",
     "dep:grammers-mtsender",
@@ -47,15 +46,18 @@ grammers-mtsender = { workspace = true, optional = true }
 # replaces it, and serde supplies that file's derives.
 grammers-session = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
+# Not optional: the ungated sweep loop bounds each channel's read with
+# `tokio::time::timeout` (`PER_CHANNEL_DEADLINE`), so a stalled read or a
+# flood wait can never hold the ingest thread for longer than that.
+tokio.workspace = true
 
 [dev-dependencies]
 # `login_setup` (one-time interactive login) only.
 dotenvy.workspace = true
-# `tests/orchestration.rs` drives the async `ChannelReader` seam. A dev
-# dependency, not the `live` one: the orchestration under test is ungated and
-# must keep running under a plain `cargo test -p source-telegram`.
-tokio = { workspace = true, features = ["rt", "macros"] }
+# `tests/orchestration.rs` drives the async `ChannelReader` seam under plain
+# `cargo test -p source-telegram`; `test-util` lets the per-channel deadline
+# test run on paused time instead of waiting it out.
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 tracing-subscriber.workspace = true
 
 [lints]
