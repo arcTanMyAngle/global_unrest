@@ -60,12 +60,11 @@ The M10 work is uncommitted (about 50 modified files plus new crates). As of
 ### Phase 1 — repository hygiene (Sonnet, ~30 min)
 
 - `cleanup -Remote`: deletes three Dependabot branches whose PRs are closed.
-- Open Dependabot PRs: close **#17** (zip 9 already landed on `main`); merge
-  **#14** once the tree lands — the eframe/egui 0.36.2 bump is redone locally
-  as a lockfile-only change (wgpu stays on 30; desktop builds, links, and
-  tests pass), and the Phase 3 live run covers it at runtime; merge **#9** (checkout v7) and **#8** (release actions) only if they
-  keep the SHA pins in `release.yml`; rebase **#19** (15-crate group) and
-  merge it when CI is green.
+- Open Dependabot PRs: **done** (2026-12-20). #14, #17, and #19 landed or
+  closed; #8 and #9 conflicted with each other on `release.yml`, so their
+  SHA-pinned bumps (checkout v7, artifact v7/v8, attest v4, docker v4/v6/v7,
+  action-gh-release v3) were applied on `main` directly, and the Actions
+  groups merged into one monthly PR so it cannot recur.
 - Done when `status` shows no open PRs, or only PRs you parked on purpose.
 
 ### Phase 2 — last correctness items (Opus)

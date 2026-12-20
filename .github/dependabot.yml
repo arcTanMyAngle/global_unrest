@@ -14,7 +14,10 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      # Monthly: every grouped PR edits Cargo.lock, so weekly batches kept
+      # rebasing each other and re-running the hour-long CI. Security
+      # updates ignore this schedule and still arrive immediately.
+      interval: monthly
     groups:
       # eframe/egui/epaint/wgpu are one version-locked family (eframe 0.36
       # rides wgpu 30 — see docs/ENGINEERING_NOTES.md "Build and linking").
@@ -60,27 +63,18 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
-      # release.yml's actions gate publishing: GHCR pushes, desktop artifact
-      # upload/download, build provenance, and the release body. A bad bump
-      # here surfaces only when a tag is pushed — never in a pull request's
-      # own CI — so they are reviewed separately from actions that every PR
-      # already exercises.
-      release-actions:
-        patterns:
-          - "docker/*"
-          - "softprops/action-gh-release"
-          - "actions/upload-artifact"
-          - "actions/download-artifact"
-          - "actions/attest-build-provenance"
-      # Everything else runs on every PR, so CI reviews the bump itself.
-      ci-actions:
+      # One group, on purpose. This used to be split into release-actions and
+      # ci-actions, but actions/checkout appears in both workflows, so the two
+      # PRs edited the same release.yml lines: whichever merged second always
+      # conflicted, and both sat stale with CI results from an old main
+      # (#8/#9, Dec 2026). One PR per month cannot conflict with itself.
+      #
+      # release.yml only runs on a tag push, so a PR's own CI never exercises
+      # its bumps. Before merging, read each major's release notes for input
+      # or path changes (download-artifact v5 moved by-ID download paths) and
+      # keep every release.yml action pinned to a full commit SHA.
+      github-actions:
         patterns:
           - "*"
-        exclude-patterns:
-          - "docker/*"
-          - "softprops/action-gh-release"
-          - "actions/upload-artifact"
-          - "actions/download-artifact"
-          - "actions/attest-build-provenance"

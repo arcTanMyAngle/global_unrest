@@ -344,7 +344,11 @@ authorized deployment only, LES_API_ALLOW_ACLED=1. Read
   (`.github/dependabot.yml`). Cargo updates arrive as `egui-stack`
   (eframe/egui/epaint/wgpu, which move together), `archive` (zip/flate2),
   `benchmarks` (criterion), and a `cargo-dependencies` catch-all; Actions
-  updates as `release-actions` and `ci-actions`. Add a new group rather than
+  updates as a single `github-actions` PR, because split Actions groups
+  conflicted on the shared `release.yml` checkout lines. Both ecosystems run
+  monthly (security updates still arrive immediately). `release.yml` runs
+  only on a tag push, so read an Actions PR's major-version release notes
+  before merging and keep its actions SHA-pinned. Add a new group rather than
   widening the catch-all whenever an upgrade would need its own review — and
   for an `egui-stack` PR, merging requires a real desktop build plus a live
   run, because clippy accepts a renderer that draws nothing (see

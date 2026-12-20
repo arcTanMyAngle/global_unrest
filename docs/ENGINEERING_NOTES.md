@@ -116,6 +116,17 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
 - **Map before you read.** These files are long. Get a line-number map of
   symbols first, then read only that range, rather than opening a 3,000-line
   file to find one type. Keep `grep -C` narrow on core files.
+- **Two Dependabot groups that touch the same file deadlock each other.**
+  `actions/checkout` sits in both workflows, so separate `release-actions`
+  and `ci-actions` groups both edited `release.yml`; whichever merged second
+  always conflicted, and both sat with CI results from an old `main`. Group
+  every action into one PR. A stale Dependabot PR is cheaper to apply by
+  hand on `main` (it closes itself once `main` holds the bump) than to
+  rebase and re-run the hour-long CI twice.
+- **`download-artifact` with no `pattern` also pulls `*.dockerbuild`
+  records** that `docker/build-push-action` uploads, and then fails with
+  "Artifact download failed after 5 retries". `release.yml` filters on
+  `live-earth-signals-desktop-*`; keep that filter through any bump.
 
 ## Debugging the desktop
 
