@@ -101,6 +101,28 @@ synthetic data.
 | Services API | Available | Dockerized worker/API snapshots with conditional GET, pagination, OpenAPI, metrics, and health staleness reporting. |
 | On-scene publishing | Planned | Consent-based field channels with publisher safety controls and explicit evidence states. |
 
+### Using the map
+
+- **Hover** anything on the map: a marker gets a ring and a one-line summary;
+  empty map shows the place name and outlines the region a click would pick.
+- **Click a marker** to open a popover saying what kind of signal it is (event,
+  media attention, alert, or chatter), when, who reported it, and which outlets
+  carried it. **Click a region** for a popover with one line per signal
+  family — never a combined total — and the full breakdown in the right panel.
+  Esc closes a popover, then clears the selection.
+- **The left rail** keeps the everyday switches up front: layers, what the
+  heatmap measures (with its colour scale), and marker kinds. Each marker kind
+  shows its colour, so the switches double as the legend. Grid, labels,
+  themes, confidence, retention and export sit under **More options**.
+- **The timeline** is one control bar: play (Space), window length, Live / Back
+  to now, the window itself, history reach, an optional typed custom range,
+  and a fold button. Hover a bar for its counts per lane; click to move the
+  window there, drag to slide it, double-click to return to now; ← and → step
+  it one six-hour bucket.
+- **The right panel** shows the selected place first, then top movers, then
+  the feeds — one row per source; click a row for its fetch times and
+  attribution — and the full legend, folded.
+
 ### Source cadence and limits
 
 | Source | Normal cadence | Important limit |
