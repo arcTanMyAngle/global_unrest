@@ -142,13 +142,15 @@ independently confirmed.
 
 ### Settings and About
 
-The sidebar's **Settings** page shows the per-source state of this build.
-Each source shows whether it was compiled in, whether its credentials are
-configured, whether you have it switched on, its cadence, its last successful
-fetch, its last attempt, its next poll, and the worker's own summary of the
-last cycle. When a source is dark, the screen names the single next thing that
-would have to change — a missing Cargo feature, a missing environment
-variable, or the switch itself — rather than reporting a bare failure.
+The sidebar's **Settings** page is a checklist of the feeds. Each row says in
+plain words what the feed adds and carries one status: **Live**, **Starting**,
+**Needs a key**, **Needs sign-in**, **Off**, **Paused**, **Having trouble**, or
+**Not in this build**. A row that needs a key has an **Add key** button that
+unfolds **Set up keys** at the top of the page. The timings (how often it
+checks, last success, last attempt, next check) and the worker's own report
+of the last cycle sit under each row's **details**. Daily Events and the
+Media page's lookups are listed separately as "Only when you ask", because
+they never run on their own.
 
 Switching a source off stops it fetching, persists across restarts, and is
 independent of the global live-updates pause. It deletes nothing already
@@ -164,18 +166,25 @@ keeps a routine update cheap. Raising retention costs disk, not
 responsiveness — an update's cost tracks how much data arrived and the
 28-day baseline window, not how far back the store goes.
 
-The **About** page shows the licence, the version, and every upstream's
-terms, with mandated citation strings rendered verbatim.
+The **About** page opens with a short "What stays on your computer" summary
+(the full policy is [docs/SAFETY_AND_PRIVACY.md](docs/SAFETY_AND_PRIVACY.md)),
+then one card per upstream with its licence, terms link, and any mandated
+citation rendered verbatim.
+
+On first launch a three-page **How to read this map** guide opens over the
+live map: what the four kinds of signal are and how to move around, the
+visual key, and what the map cannot tell you, ending with a shortcut to
+Settings. Skip it, press Esc, or close it; press **?** to bring it back.
 
 ## Optional credentials, Daily Events, and media research
 
 The easiest way to add keys is inside the app: open **Settings → Set up keys**,
-paste the login or key for a feed, and press Save. Keys are saved to
+paste the key into that feed's box, and press its Save button (or Enter). Keys are saved to
 `credentials.env` in the app's own data folder (never the project folder),
 the screen only ever shows whether each key is set, and changes apply the next
 time the app starts. Keys in the environment or a `.env` file still win over
 keys saved there. Telegram is the exception: it needs the one-time sign-in
-below.
+below, and its card in Set up keys has a Copy button for the command.
 
 The desktop does not use ACLED. ACLED remains available to the service
 worker only (its `acled-live` feature; see
