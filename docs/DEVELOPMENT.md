@@ -217,6 +217,7 @@ repository, is written by the app, and is shown only as set/not set.
 | LES_ONLINE | Live updates default on; 0, false, or no starts with polling paused. |
 | LES_RETENTION_DAYS | Events retention cap in days, enforced to the UTC day (a lower bound, see DATA_MODEL.md). 0 or unset keeps all retained records. |
 | LES_GDELT_DOC_ENDPOINT / LES_GDELT_EVENTS_URL | Point scheduled GDELT ingest at a local/mock endpoint. They do not configure Media search. |
+| LES_MEDIA_GDELT_ENDPOINT | Point the Media page's GDELT DOC lookup at a local/mock endpoint (development only; unset = the public DOC API). Separate from the ingest overrides on purpose. |
 | ACLED_EMAIL / ACLED_PASSWORD | Worker only (`workers/acled-live`): authorized myACLED OAuth credentials. The desktop ignores them. |
 | LES_ACLED_TOKEN_URL / LES_ACLED_ENDPOINT | Local/mock ACLED OAuth or data endpoint. |
 | LES_ACLED_WINDOW | Inclusive fixed window, YYYY-MM-DD\|YYYY-MM-DD, for date-restricted ACLED accounts. |

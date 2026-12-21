@@ -48,8 +48,15 @@ pub const MAX_RECORDS: usize = 250;
 /// — the failure mode that once emptied this project's whole media-attention
 /// panel. [`crate::search_terms`] strips the user's text to bare words for
 /// exactly this reason; the domain group below is built from constants.
+///
+/// **Words shorter than three characters are dropped.** DOC rejects any
+/// keyword under three characters, again with HTTP 200 and prose ("Your
+/// search contained a keyword that was too short") — so "United States of
+/// America", the map's own busiest-place name, and "Port-au-Prince", the
+/// page's own example, both failed outright. The longer words still pin the
+/// place.
 pub fn query_expression(place: &str, topic: &str) -> Option<String> {
-    let place = search_terms(place);
+    let place = doc_keywords(place);
     if place.is_empty() {
         return None;
     }
@@ -58,7 +65,7 @@ pub fn query_expression(place: &str, topic: &str) -> Option<String> {
         .map(|d| format!("domain:{d}"))
         .collect::<Vec<_>>()
         .join(" OR ");
-    let topic = search_terms(topic);
+    let topic = doc_keywords(topic);
     let mut expr = place;
     if !topic.is_empty() {
         expr.push(' ');
@@ -66,6 +73,18 @@ pub fn query_expression(place: &str, topic: &str) -> Option<String> {
     }
     Some(format!("{expr} ({domains})"))
 }
+
+/// [`search_terms`] minus the words DOC refuses as too short.
+fn doc_keywords(raw: &str) -> String {
+    search_terms(raw)
+        .split(' ')
+        .filter(|w| w.chars().count() >= MIN_KEYWORD_CHARS)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// DOC's minimum keyword length.
+const MIN_KEYWORD_CHARS: usize = 3;
 
 /// Build the full `artlist` request URL for a window.
 pub fn request_url(
@@ -76,8 +95,11 @@ pub fn request_url(
     end: DateTime<Utc>,
     limit: usize,
 ) -> Result<Url, SourceError> {
-    let query = query_expression(place, topic)
-        .ok_or_else(|| SourceError::Other("media search needs a place".into()))?;
+    let query = query_expression(place, topic).ok_or_else(|| {
+        SourceError::Other(
+            "news search needs a place name with a word of three or more letters".into(),
+        )
+    })?;
     let mut url = Url::parse(endpoint)
         .map_err(|e| SourceError::Other(format!("bad DOC endpoint `{endpoint}`: {e}")))?;
     url.query_pairs_mut()
@@ -187,6 +209,16 @@ mod tests {
     #[test]
     fn a_place_is_required() {
         assert_eq!(query_expression("  ", "earthquake"), None);
+        // Nothing DOC would accept is left of a two-letter place.
+        assert_eq!(query_expression("UK", "flood"), None);
+    }
+
+    #[test]
+    fn keywords_doc_rejects_as_too_short_are_dropped() {
+        let expr = query_expression("United States of America", "").unwrap();
+        assert!(expr.starts_with("united states america ("), "{expr}");
+        let expr = query_expression("Port-au-Prince", "storm").unwrap();
+        assert!(expr.starts_with("port prince storm ("), "{expr}");
     }
 
     #[test]

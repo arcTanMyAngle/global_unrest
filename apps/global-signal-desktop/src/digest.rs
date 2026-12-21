@@ -175,19 +175,61 @@ async fn worker(
     }
 }
 
-/// Turn a `DigestError` into something worth showing on the page. The
-/// `Display` text is already safe to show (never echoes the key); this only
-/// adds what the user can *do* about the ones with an obvious next step.
+/// Separates the plain headline of a failure from its raw detail in the
+/// message the page receives; the page shows the headline and folds the
+/// detail away under "details".
+pub const DETAIL_SEPARATOR: &str = "\n\n";
+
+/// Turn a `DigestError` into something worth showing on the page: a plain
+/// sentence saying what happened and what to do, then (after
+/// [`DETAIL_SEPARATOR`]) the error's own text for anyone who wants it. The
+/// `Display` text is already safe to show (never echoes the key).
 fn user_message(error: &DigestError) -> String {
-    match error {
-        DigestError::MissingKey => unavailable_reason().to_owned(),
-        DigestError::RateLimited { retry_after_secs } => match retry_after_secs {
-            Some(s) => format!("Rate limited by the API — try again in {s}s."),
-            None => "Rate limited by the API — try again shortly.".to_owned(),
-        },
-        DigestError::NoData(day) => {
-            format!("No records stored for {day} — nothing to summarize.")
+    let headline = match error {
+        DigestError::MissingKey => return unavailable_reason().to_owned(),
+        DigestError::RateLimited { retry_after_secs } => {
+            return match retry_after_secs {
+                Some(s) => format!("Google Gemini is rate limiting requests — try again in {s} s."),
+                None => "Google Gemini is rate limiting requests — try again shortly.".to_owned(),
+            };
         }
-        other => other.to_string(),
+        DigestError::NoData(day) => {
+            return format!("No records stored for {day} — nothing to write from.");
+        }
+        DigestError::Http(_) => {
+            "Couldn't reach Google Gemini, or it didn't answer in time. \
+             Check the connection and try again."
+        }
+        DigestError::Api(_) => "Google Gemini turned the request down. Try again in a while.",
+        DigestError::Refused(_) => "The model declined to write this day.",
+        DigestError::Parse(_) => {
+            "The model's answer came back in a shape the page can't read. Trying again usually works."
+        }
+    };
+    format!("{headline}{DETAIL_SEPARATOR}{error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_network_failure_leads_with_a_plain_sentence_and_keeps_the_detail() {
+        let msg = user_message(&DigestError::Http("error sending request for url".into()));
+        let (headline, detail) = msg.split_once(DETAIL_SEPARATOR).expect("two parts");
+        assert!(
+            headline.starts_with("Couldn't reach Google Gemini"),
+            "{headline}"
+        );
+        assert!(detail.contains("error sending request"), "{detail}");
+    }
+
+    #[test]
+    fn actionable_failures_need_no_detail_fold() {
+        let msg = user_message(&DigestError::RateLimited {
+            retry_after_secs: Some(41),
+        });
+        assert!(!msg.contains(DETAIL_SEPARATOR), "{msg}");
+        assert!(msg.contains("41 s"), "{msg}");
     }
 }
