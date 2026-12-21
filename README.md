@@ -220,9 +220,22 @@ takes the biggest stories first, keeps each named ongoing story (a war, a
 crisis) together in one passage, and closes on what was quiet.
 
 To create a Daily Events digest, set GEMINI_API_KEY in .env or the process
-environment, open **daily events**, choose a UTC day with stored data, and
-click **generate digest**. Nothing is generated automatically. A digest is
-cached locally per day and can be regenerated explicitly.
+environment, open **Daily Events**, choose a UTC day with stored data, and
+click **Write this day's edition**. Nothing is generated automatically. A
+digest is cached locally per day and can be regenerated explicitly.
+
+The page opens on the newest day that already has an edition (or the newest
+day, if none does) — a local cache read, never a request. Each day row shows
+its date, Today/Yesterday, the media-attention and event counts as two
+separate figures, and a green dot once an edition is written; a **Written**
+filter lists only those, which is the useful view without a key. **← Older**
+/ **Newer →** and the arrow keys step between days. While Gemini writes, the
+page shows a running clock (it gives up after three minutes) and the
+two-section outline of the edition; a failure is said in a plain sentence
+with **Try again** and the raw error folded under **details**. Without a key
+the page says so and offers **Open Settings**; written days stay readable.
+Generated text carries an **AI-GENERATED** stamp and the model name above the
+prose.
 
 The page always keeps **media attention** and **event data** in separate
 sections with their record counts, model, and generation time. The attention
@@ -234,9 +247,11 @@ requested digest. Read the exact boundary in
 [Safety and privacy](docs/SAFETY_AND_PRIVACY.md#third-party-processing-google-gemini-api).
 
 The **media** page is a separate, user-directed research action. Pick a place,
-an optional topic, and a bounded time window; only then does the app search
-GDELT and, when a Telegram session is configured, the Telegram allowlist for
-video.
+an optional topic, and a bounded time window (24 h, 3 days, 7 days or 30
+days); only then does the app search GDELT and, when a Telegram session is
+configured, the Telegram allowlist for video. Clicking one of the **busy on
+the map** place chips names that place and searches it in one click — still a
+single explicit, place-scoped request.
 Nothing is fetched on a timer or written to the database. The providers are
 searched in parallel and results appear as each one answers, with a notice for
 any that is slow and a per-provider timeout rather than one long wait. News
@@ -245,7 +260,11 @@ longer searches Bluesky: Bluesky closed keyless post search, so that leg could
 only ever fail. Bluesky aggregate chatter on the map is unaffected.) One-click topic
 chips (war, crime, protest, flood, earthquake, wildfire, and storm) narrow the
 search, and a labelled link opens a YouTube search for the same place and topic
-in the browser. On Windows, supported
+in the browser. Each provider gets its own progress row while a search runs,
+with a running clock; results are cards (title, outlet, age; public posts
+tagged **UNVERIFIED**) with right-click **Copy link**. A search that finds
+nothing offers a one-click wider window. In the player, **← Prev** /
+**Next →** and the arrow keys step through the list. On Windows, supported
 provider embeds can play inside the app; every result retains a browser
 fallback.
 

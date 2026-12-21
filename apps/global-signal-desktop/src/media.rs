@@ -37,7 +37,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use media_search::{MediaHit, MediaQuery, Provider};
@@ -54,7 +54,13 @@ mod api {
 
     pub fn make() -> Option<MediaSearch> {
         match MediaSearch::new() {
-            Ok(search) => Some(search),
+            // A development override, like ingest's `LES_GDELT_DOC_ENDPOINT`
+            // but separate from it: pointing scheduled ingest at a mock must
+            // not silently redirect a person's Media searches too.
+            Ok(search) => Some(match std::env::var("LES_MEDIA_GDELT_ENDPOINT") {
+                Ok(url) if !url.trim().is_empty() => search.with_gdelt_endpoint(url),
+                _ => search,
+            }),
             Err(e) => {
                 tracing::warn!("media search unavailable: {e}");
                 None
@@ -283,6 +289,18 @@ impl MediaHandle {
     }
 }
 
+/// Where one provider's leg of the current search stands, for the page's
+/// per-source progress rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegState {
+    /// Dispatched, not yet answered.
+    Waiting,
+    /// Answered with this many hits (before cross-provider de-duplication).
+    Done(usize),
+    /// Failed or timed out; the provider's own, already user-safe, message.
+    Failed(String),
+}
+
 /// Everything the media page knows about the search on screen.
 ///
 /// Split out of `App` so the ordering rules — merge on arrival, discard
@@ -307,6 +325,11 @@ pub struct MediaSession {
     pub status: Option<String>,
     /// Whether the slow notice has fired for this search.
     slow: bool,
+    /// Per-provider progress for the current search, in dispatch order.
+    pub legs: Vec<(Provider, LegState)>,
+    /// When the current search was dispatched — drives the elapsed-seconds
+    /// readout so a 30-second wait visibly moves.
+    started: Option<Instant>,
 }
 
 impl MediaSession {
@@ -325,6 +348,8 @@ impl MediaSession {
         self.selected_url = None;
         self.searching = true;
         self.slow = false;
+        self.legs.clear();
+        self.started = Some(Instant::now());
     }
 
     /// Note a failure that never reached the worker.
@@ -348,6 +373,8 @@ impl MediaSession {
         self.searching = false;
         self.status = None;
         self.slow = false;
+        self.legs.clear();
+        self.started = None;
     }
 
     /// Fold one worker message in. Returns `false` if it belonged to a
@@ -361,11 +388,13 @@ impl MediaSession {
                 query, providers, ..
             } => {
                 self.place = query.place.trim().to_string();
+                self.legs = providers.iter().map(|p| (*p, LegState::Waiting)).collect();
                 self.waiting = providers;
                 self.searching = true;
             }
             MediaMsg::ProviderFinished { provider, hits, .. } => {
                 self.waiting.retain(|p| *p != provider);
+                self.set_leg(provider, LegState::Done(hits.len()));
                 self.hits.extend(hits);
                 // Re-merge on every arrival so the list is ordered by time
                 // across providers rather than clumped by whoever answered
@@ -378,6 +407,7 @@ impl MediaSession {
                 provider, problem, ..
             } => {
                 self.waiting.retain(|p| *p != provider);
+                self.set_leg(provider, LegState::Failed(problem.clone()));
                 self.problems
                     .push(format!("{}: {problem}", provider.label()));
             }
@@ -391,10 +421,58 @@ impl MediaSession {
             MediaMsg::Finished { .. } => {
                 self.searching = false;
                 self.waiting.clear();
+                self.started = None;
             }
         }
         self.status = Some(self.compose_status(window));
         true
+    }
+
+    fn set_leg(&mut self, provider: Provider, state: LegState) {
+        match self.legs.iter_mut().find(|(p, _)| *p == provider) {
+            Some(leg) => leg.1 = state,
+            None => self.legs.push((provider, state)),
+        }
+    }
+
+    /// Whole seconds since the current search was dispatched, while it runs.
+    pub fn elapsed_secs(&self) -> Option<u64> {
+        self.started.map(|t| t.elapsed().as_secs())
+    }
+
+    /// Hit indices in the order the page lists them: news video first, then
+    /// public posts, each newest first. The two are never interleaved (a wire
+    /// story and an anonymous post are not the same claim), so stepping
+    /// through the player follows this order rather than raw merge order.
+    pub fn display_order(&self) -> Vec<usize> {
+        let news = (0..self.hits.len()).filter(|&i| !self.hits[i].provider.is_social());
+        let social = (0..self.hits.len()).filter(|&i| self.hits[i].provider.is_social());
+        news.chain(social).collect()
+    }
+
+    /// Step the player to the next (`+1`) or previous (`-1`) clip in list
+    /// order. Returns whether the selection moved.
+    pub fn step(&mut self, delta: isize) -> bool {
+        let order = self.display_order();
+        let Some((pos, _)) = self.position() else {
+            return false;
+        };
+        let Some(next) = (pos - 1)
+            .checked_add_signed(delta)
+            .filter(|n| *n < order.len())
+        else {
+            return false;
+        };
+        self.selected_url = Some(self.hits[order[next]].url.clone());
+        true
+    }
+
+    /// (position, total) of the clip in the player, 1-based, in list order.
+    pub fn position(&self) -> Option<(usize, usize)> {
+        let url = self.selected_url.as_deref()?;
+        let order = self.display_order();
+        let pos = order.iter().position(|&i| self.hits[i].url == url)?;
+        Some((pos + 1, order.len()))
     }
 
     /// Drop a selection whose clip is no longer in the list. The URL survives
@@ -772,6 +850,81 @@ mod tests {
             "last 24h",
         );
         s
+    }
+
+    #[test]
+    fn legs_track_each_provider_from_dispatch_to_answer() {
+        let mut s = session();
+        assert_eq!(
+            s.legs,
+            vec![
+                (Provider::Gdelt, LegState::Waiting),
+                (Provider::Telegram, LegState::Waiting)
+            ]
+        );
+        assert!(s.elapsed_secs().is_some(), "a running search has a clock");
+        s.apply(
+            MediaMsg::ProviderFinished {
+                generation: 7,
+                provider: Provider::Gdelt,
+                hits: vec![hit("https://youtu.be/a", Provider::Gdelt, 10)],
+            },
+            "last 24h",
+        );
+        s.apply(
+            MediaMsg::ProviderFailed {
+                generation: 7,
+                provider: Provider::Telegram,
+                problem: "down".into(),
+            },
+            "last 24h",
+        );
+        s.apply(MediaMsg::Finished { generation: 7 }, "last 24h");
+        assert_eq!(
+            s.legs,
+            vec![
+                (Provider::Gdelt, LegState::Done(1)),
+                (Provider::Telegram, LegState::Failed("down".into()))
+            ]
+        );
+        assert!(
+            s.elapsed_secs().is_none(),
+            "a finished search stops its clock"
+        );
+    }
+
+    #[test]
+    fn stepping_follows_the_listed_order_news_then_posts() {
+        let mut s = session();
+        s.apply(
+            MediaMsg::ProviderFinished {
+                generation: 7,
+                provider: Provider::Gdelt,
+                hits: vec![
+                    hit("https://youtu.be/n1", Provider::Gdelt, 30),
+                    hit("https://youtu.be/n2", Provider::Gdelt, 10),
+                ],
+            },
+            "last 24h",
+        );
+        s.apply(
+            MediaMsg::ProviderFinished {
+                generation: 7,
+                provider: Provider::Telegram,
+                hits: vec![hit("https://t.me/c/1", Provider::Telegram, 20)],
+            },
+            "last 24h",
+        );
+        let first = s.hits[s.display_order()[0]].clone();
+        s.select(&first);
+        assert_eq!(s.position(), Some((1, 3)));
+        assert!(!s.step(-1), "nothing before the first clip");
+        assert!(s.step(1));
+        assert_eq!(s.selected_hit().unwrap().url, "https://youtu.be/n2");
+        assert!(s.step(1));
+        assert_eq!(s.selected_hit().unwrap().url, "https://t.me/c/1");
+        assert!(!s.step(1), "nothing after the last clip");
+        assert_eq!(s.position(), Some((3, 3)));
     }
 
     #[test]
