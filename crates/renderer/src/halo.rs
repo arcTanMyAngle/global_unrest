@@ -21,9 +21,12 @@ use geo_utils::Affine;
 use crate::{MapStyle, visible_world_offsets};
 
 const MIN_RADIUS_PX: f32 = 6.0;
-const MAX_RADIUS_PX: f32 = 14.0;
+const MAX_RADIUS_PX: f32 = 12.0;
 const PULSE_HZ: f64 = 0.5;
 const STROKE_WIDTH: f32 = 1.5;
+/// Overall ring opacity. Dense clusters of full-white rings drowned the
+/// markers they sit on; the ring still reads as "unusual" at this strength.
+const RING_STRENGTH: f32 = 0.7;
 /// Frame interval while the pulse animates. At 0.5 Hz with an 8 px swing,
 /// 10 fps is visually indistinguishable from a faster tick.
 pub const PULSE_FRAME_INTERVAL: Duration = Duration::from_millis(100);
@@ -65,7 +68,7 @@ impl HaloLayer {
                 let (x, y) = aff.apply(lon + offset, lat);
                 let color = style
                     .halo_color
-                    .gamma_multiply(score_alpha(score) as f32 / 255.0);
+                    .gamma_multiply(score_alpha(score) as f32 / 255.0 * RING_STRENGTH);
                 painter.add(Shape::circle_stroke(
                     Pos2::new(x, y),
                     radius,

@@ -119,7 +119,20 @@ pub struct MapView {
     /// it per frame would be the text equivalent of re-tessellating a mesh
     /// every frame (docs/VISUALIZATION.md perf guardrail).
     labels: Vec<MapLabel>,
+    /// Screen rect of the last painted frame, so popovers can anchor to a
+    /// geographic point between frames ([`MapView::project`]).
+    last_rect: Rect,
+    /// The selection the last frame drew, and when it changed — drives the
+    /// one-shot ripple that confirms a click landed.
+    last_selected: Option<u64>,
+    selected_at: f64,
 }
+
+/// Marker hit radius in points: a 24 pt target (WCAG 2.2 minimum) even
+/// though most markers are drawn far smaller.
+const HIT_RADIUS_PX: f32 = 12.0;
+/// Length of the selection ripple, seconds.
+const RIPPLE_SECS: f64 = 0.55;
 
 /// Ease-in-out on [0, 1]: the viewport accelerates away and decelerates in,
 /// which reads as travel rather than as a cut.
@@ -174,6 +187,9 @@ impl MapView {
             tile_cache: TileCache::new(),
             flight: None,
             labels: Vec::new(),
+            last_rect: Rect::NOTHING,
+            last_selected: None,
+            selected_at: f64::NEG_INFINITY,
         }
     }
 
@@ -196,6 +212,24 @@ impl MapView {
             to_deg_per_px: vp.deg_per_px.min(FLY_DEG_PER_PX),
             t: 0.0,
         });
+    }
+
+    /// Screen position of (`lon`, `lat`) in the last painted frame, taking the
+    /// world copy nearest the view centre; `None` when it is off screen.
+    pub fn project(&self, lon: f64, lat: f64) -> Option<Pos2> {
+        let vp = self.viewport?;
+        let mut aff = vp.affine();
+        aff.b += f64::from(self.last_rect.min.x);
+        aff.d += f64::from(self.last_rect.min.y);
+        let lon = vp.center_lon + shortest_lon_delta(vp.center_lon, lon);
+        let (x, y) = aff.apply(lon, lat);
+        let p = Pos2::new(x, y);
+        self.last_rect.contains(p).then_some(p)
+    }
+
+    /// The map's screen rect in the last painted frame.
+    pub fn rect(&self) -> Rect {
+        self.last_rect
     }
 
     /// Advance an in-progress fly-to by one frame. Returns true while the
@@ -232,6 +266,7 @@ impl MapView {
         let size = ui.available_size().max(Vec2::new(64.0, 64.0));
         let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = response.rect;
+        self.last_rect = rect;
 
         // Viewport: create on first frame, track window resizes.
         let vp = self.viewport.get_or_insert_with(|| {
@@ -379,28 +414,101 @@ impl MapView {
             self.draw_labels(&painter, &aff, rect);
         }
         if let Some(cell) = selected_cell {
-            self.draw_cell_outline(&painter, &aff, rect.width(), cell);
+            self.draw_cell_outline(
+                &painter,
+                &aff,
+                rect.width(),
+                cell,
+                Stroke::new(2.0, Color32::from_rgb(240, 240, 250)),
+            );
         }
 
-        // --- hover tooltip (custom-painted; no per-frame layout churn) ---
-        let mut actions = MapActions::default();
-        if let Some(hover) = response.hover_pos() {
-            if inputs.show_markers
-                && let Some(hit) = self.markers.hit_test(&aff, rect.width(), hover, 8.0)
-                && let Some(row) = self.marker_rows.get(hit.source_index)
+        // One-shot ripple when the selection changes: it confirms the click
+        // landed and where, then stops asking for frames.
+        let now = ui.input(|i| i.time);
+        if selected_cell != self.last_selected {
+            self.last_selected = selected_cell;
+            self.selected_at = now;
+        }
+        if let Some(cell) = selected_cell {
+            let t = ((now - self.selected_at) / RIPPLE_SECS) as f32;
+            if (0.0..1.0).contains(&t)
+                && let Ok((lon, lat)) = geo_utils::cell_center_lonlat(cell)
             {
-                self.draw_tooltip(&painter, rect, hover, row);
+                let (x, y) = aff.apply(lon, lat);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                painter.circle_stroke(
+                    Pos2::new(x, y),
+                    6.0 + 38.0 * eased,
+                    Stroke::new(
+                        2.5 * (1.0 - t),
+                        Color32::from_white_alpha((220.0 * (1.0 - t)) as u8),
+                    ),
+                );
+                ui.ctx().request_repaint();
+            }
+        }
+
+        // --- hover feedback and clicks ---
+        let mut actions = MapActions::default();
+        if response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if let Some(hover) = response.hover_pos() {
+            let marker_hit = inputs
+                .show_markers
+                .then(|| {
+                    self.markers
+                        .hit_test(&aff, rect.width(), hover, HIT_RADIUS_PX)
+                })
+                .flatten()
+                .map(|hit| hit.source_index);
+            if let Some(idx) = marker_hit
+                && let Some(row) = self.marker_rows.get(idx)
+            {
+                // A ring on the hovered marker and a hand cursor: this dot
+                // is clickable, and this is the one you are about to open.
+                let (x, y) = aff.apply(row.lon, row.lat);
+                painter.circle_stroke(Pos2::new(x, y), 9.0, Stroke::new(2.0, Color32::WHITE));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if inputs.pinned.is_none_or(|p| p.point.id != row.id) {
+                    self.draw_tooltip(&painter, rect, hover, row);
+                }
+            } else if !response.dragged() {
+                // Region hover: the cell a click would select, and its name.
+                let local = hover - rect.min;
+                let (lon, lat) = vp.unproject(local.x, local.y);
+                let lon = wrap_lon(lon);
+                if (-85.0..=85.0).contains(&lat) {
+                    if let Ok(cell) = geo_utils::cell_for_latlon(lat, lon, H3_RESOLUTION)
+                        && Some(cell) != selected_cell
+                    {
+                        self.draw_cell_outline(
+                            &painter,
+                            &aff,
+                            rect.width(),
+                            cell,
+                            Stroke::new(1.0, Color32::from_white_alpha(120)),
+                        );
+                    }
+                    let place = inputs
+                        .countries
+                        .country_at(lon, lat)
+                        .map_or_else(|| "Open water".to_string(), |c| c.name.clone());
+                    Self::paint_pill(
+                        &painter,
+                        rect,
+                        hover,
+                        &format!("{place}  ·  click for details"),
+                    );
+                }
             }
             if response.clicked() {
-                // A click on a marker pins a source/outlet popup over it and
-                // leaves the cell selection alone; a click on empty map keeps
-                // the existing cell-selection path (docs/VISUALIZATION.md).
-                let marker_hit = inputs
-                    .show_markers
-                    .then(|| self.markers.hit_test(&aff, rect.width(), hover, 8.0))
-                    .flatten();
-                if let Some(hit) = marker_hit {
-                    actions.clicked_marker = Some(hit.source_index);
+                // A click on a marker opens that record's popover and leaves
+                // the cell selection alone; a click on empty map selects the
+                // cell (docs/VISUALIZATION.md).
+                if let Some(idx) = marker_hit {
+                    actions.clicked_marker = Some(idx);
                 } else {
                     let local = hover - rect.min;
                     let (lon, lat) = vp.unproject(local.x, local.y);
@@ -413,13 +521,6 @@ impl MapView {
                     }
                 }
             }
-        }
-
-        // The pinned popup paints above every layer: it is the thing the user
-        // just asked about, so it never sits under a marker or a halo.
-        if let Some(pinned) = inputs.pinned {
-            let (x, y) = aff.apply(pinned.point.lon, pinned.point.lat);
-            self.draw_pinned_popup(&painter, rect, Pos2::new(x, y), &pinned.point);
         }
 
         actions
@@ -530,6 +631,7 @@ impl MapView {
         aff: &geo_utils::Affine,
         screen_w: f32,
         cell: u64,
+        stroke: Stroke,
     ) {
         let Ok(ring) = geo_utils::cell_boundary_lonlat(cell) else {
             return;
@@ -542,10 +644,7 @@ impl MapView {
                     Pos2::new(x, y)
                 })
                 .collect();
-            painter.add(Shape::closed_line(
-                points,
-                Stroke::new(1.5, Color32::from_rgb(240, 240, 250)),
-            ));
+            painter.add(Shape::closed_line(points, stroke));
         }
     }
 
@@ -559,11 +658,11 @@ impl MapView {
             detail_parts.push(format!("severity {severity:.2}"));
         }
         if row.has_video {
-            detail_parts.push("🎥 video".to_string());
+            detail_parts.push("has video".to_string());
         }
         let lines: Vec<(String, Color32)> = vec![
             (
-                format!("{} · {}", row.kind.label(), when),
+                format!("{} · {} · {}", row.family.label(), row.kind.label(), when),
                 self.style.marker_color(row.kind),
             ),
             (truncate(title, 60), Color32::from_rgb(220, 224, 232)),
@@ -577,6 +676,10 @@ impl MapView {
                 Color32::from_rgb(220, 224, 232),
             ),
             (detail_parts.join(" · "), Color32::from_rgb(220, 224, 232)),
+            (
+                "click for sources and outlets".to_string(),
+                Color32::from_rgb(148, 155, 168),
+            ),
         ];
         Self::paint_info_box(
             painter,
@@ -587,50 +690,24 @@ impl MapView {
         );
     }
 
-    /// The pinned source/outlet popup (UI/UX item 1b): what a clicked record
-    /// is, who reported it, and which outlets carried it — directly over the
-    /// point instead of buried in the side inspector.
-    fn draw_pinned_popup(&self, painter: &egui::Painter, rect: Rect, at: Pos2, row: &EventPoint) {
-        let when = chrono::DateTime::from_timestamp(row.ts_epoch_s, 0)
-            .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
-            .unwrap_or_default();
-        let kind_color = self.style.marker_color(row.kind);
-        let mut lines: Vec<(String, Color32)> = vec![
-            (format!("{} · {}", row.kind.label(), when), kind_color),
-            (
-                format!("source: {}", row.source),
-                Color32::from_rgb(220, 224, 232),
-            ),
-        ];
-        const MAX_OUTLET_LINES: usize = 3;
-        let outlets = &row.outlet_domains;
-        if outlets.is_empty() {
-            lines.push((
-                "outlet: none recorded".to_string(),
-                Color32::from_rgb(148, 155, 168),
-            ));
-        } else {
-            for domain in outlets.iter().take(MAX_OUTLET_LINES) {
-                lines.push((
-                    format!("outlet: {domain}"),
-                    Color32::from_rgb(220, 224, 232),
-                ));
-            }
-            if outlets.len() > MAX_OUTLET_LINES {
-                lines.push((
-                    format!("…and {} more outlets", outlets.len() - MAX_OUTLET_LINES),
-                    Color32::from_rgb(148, 155, 168),
-                ));
-            }
+    /// A one-line label next to the cursor, kept inside the map.
+    fn paint_pill(painter: &egui::Painter, rect: Rect, at: Pos2, text: &str) {
+        let galley = painter.layout_no_wrap(
+            text.to_owned(),
+            FontId::proportional(12.0),
+            Color32::from_rgb(226, 230, 238),
+        );
+        let size = galley.size() + Vec2::new(14.0, 8.0);
+        let mut origin = at + Vec2::new(16.0, 14.0);
+        if origin.x + size.x > rect.max.x {
+            origin.x = at.x - size.x - 8.0;
         }
-        if let Some(title) = &row.headline {
-            lines.push((truncate(title, 60), Color32::from_rgb(220, 224, 232)));
+        if origin.y + size.y > rect.max.y {
+            origin.y = at.y - size.y - 8.0;
         }
-        lines.push((
-            "click the map to close".to_string(),
-            Color32::from_rgb(148, 155, 168),
-        ));
-        Self::paint_info_box(painter, rect, at, Stroke::new(1.0, kind_color), &lines);
+        let pill = Rect::from_min_size(origin, size);
+        painter.rect_filled(pill, 10.0, Color32::from_rgba_unmultiplied(16, 20, 28, 225));
+        painter.galley(pill.min + Vec2::new(7.0, 4.0), galley, Color32::WHITE);
     }
 
     /// Paint a bordered dark box of labelled lines, offset from `at` and
