@@ -1834,6 +1834,10 @@ impl eframe::App for App {
         }
         self.log_window(&ctx);
         self.how_to_read_window(&ctx);
+        // The guide's last page offers "Open Settings".
+        if crate::how_to_read::take_open_settings_request(&ctx) {
+            self.set_page(Page::Settings);
+        }
 
         // Zoom crossed a rollup threshold → re-aggregate the cached buckets
         // at the new display resolution (no storage round-trip).

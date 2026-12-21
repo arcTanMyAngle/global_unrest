@@ -22,12 +22,9 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use egui::{Color32, RichText, Ui};
+use egui::{Id, RichText, Ui};
 
-const TEXT_DIM: Color32 = Color32::from_rgb(148, 155, 168);
-const TEXT_LEAD: Color32 = Color32::from_rgb(216, 221, 231);
-const OK: Color32 = Color32::from_rgb(126, 200, 140);
-const WARN: Color32 = Color32::from_rgb(255, 196, 110);
+use crate::style::{GOOD as OK, TEXT_DIM, TEXT_STRONG as TEXT_LEAD, WARN};
 
 /// One variable a person may set from the app.
 pub struct KeyField {
@@ -52,8 +49,8 @@ pub struct KeyGroup {
 /// cannot do (README "Telegram").
 pub const KEYS: &[KeyGroup] = &[
     KeyGroup {
-        title: "UCDP",
-        unlocks: "Researcher-checked conflict events, refreshed daily.",
+        title: "Conflict events (UCDP)",
+        unlocks: "Adds researcher-checked conflict events to the map, refreshed daily.",
         get_it: "Request a free personal access token",
         get_it_url: "https://ucdp.uu.se/apidocs/",
         fields: &[KeyField {
@@ -63,8 +60,8 @@ pub const KEYS: &[KeyGroup] = &[
         }],
     },
     KeyGroup {
-        title: "Google Gemini",
-        unlocks: "The Daily Events page's written summary of a chosen day.",
+        title: "Daily Events summaries (Google Gemini)",
+        unlocks: "Lets the Daily Events page write a summary of a day you pick, only when you ask.",
         get_it: "Create an API key in Google AI Studio",
         get_it_url: "https://aistudio.google.com/apikey",
         fields: &[KeyField {
@@ -74,9 +71,9 @@ pub const KEYS: &[KeyGroup] = &[
         }],
     },
     KeyGroup {
-        title: "City crime statistics (optional)",
-        unlocks: "Works without a key. A free app token gives the city data \
-                  portals' own request allowance instead of a shared one.",
+        title: "City crime totals (optional token)",
+        unlocks: "Already works without a key. A free app token gives you the city \
+                  data portals' own request allowance instead of a shared one.",
         get_it: "Create a free Socrata app token",
         get_it_url: "https://dev.socrata.com/docs/app-tokens.html",
         fields: &[KeyField {
@@ -190,99 +187,178 @@ pub struct KeyEditor {
     saved_this_session: Vec<&'static str>,
 }
 
-/// Draw the "Set up keys" section.
+/// The keys section's fold state lives under this id, so a feed row can
+/// unfold it.
+const KEYS_SECTION_ID: &str = "les_settings_keys_section";
+
+/// Unfold the keys section (a feed row's "Add key" button).
+pub fn open_keys_section(ctx: &egui::Context) {
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ctx,
+        Id::new(KEYS_SECTION_ID),
+        false,
+    );
+    state.set_open(true);
+    state.store(ctx);
+}
+
+/// What the Telegram card tells a person to run. Kept here so the copy
+/// button and the README cannot disagree silently: a test pins it.
+const TELEGRAM_LOGIN_CMD: &str =
+    "cargo run -p source-telegram --features live --example login_setup";
+
+/// Draw the "Keys" card: one row per keyed feed with its status, a link to
+/// get the key, a box to paste it, and its own Save button.
 pub fn show(editor: &mut KeyEditor, ui: &mut Ui) {
+    // Readable rows on a wide window; the feed list below shares this ui and
+    // so the same width.
+    ui.set_max_width(820.0);
     let file = path();
     let in_file = saved_names(&file);
+    let missing = KEYS
+        .iter()
+        .filter(|g| g.fields.iter().any(|f| !is_set(f.var)))
+        .count();
+    let telegram_ready = is_set("TELEGRAM_API_ID") && is_set("TELEGRAM_API_HASH");
+    let missing = missing + usize::from(!telegram_ready);
 
-    egui::CollapsingHeader::new(RichText::new("Set up keys").strong())
-        .default_open(KEYS.iter().any(|g| g.fields.iter().any(|f| !is_set(f.var))))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(
-                    "Most feeds work with no setup. These few need a free login or \
-                     key. Paste it below and press Save — it is kept only on this \
-                     computer and never shown again.",
-                )
-                .color(TEXT_DIM),
-            );
-            ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "Most feeds work straight away. A few extras need a free key or sign-in; \
+             everything here is optional.",
+        )
+        .color(TEXT_DIM),
+    );
+    ui.add_space(6.0);
 
-            for group in KEYS {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(group.title).color(TEXT_LEAD).strong());
-                    ui.hyperlink_to(
-                        RichText::new(format!("{} ↗", group.get_it)).small(),
-                        group.get_it_url,
-                    );
-                });
-                ui.label(RichText::new(group.unlocks).color(TEXT_DIM).small());
-                for field in group.fields {
-                    key_row(editor, ui, field, &in_file);
-                }
-                ui.add_space(6.0);
-            }
-
-            ui.horizontal(|ui| {
-                let pending = editor.drafts.values().any(|v| !v.trim().is_empty());
-                if ui
-                    .add_enabled(pending, egui::Button::new("Save keys"))
-                    .on_hover_text("Saves to this computer only")
-                    .clicked()
-                {
-                    save_drafts(editor, &file);
-                }
-                ui.label(
-                    RichText::new(format!("Saved to {}", file.display()))
-                        .color(TEXT_DIM)
-                        .small(),
-                );
-            });
-            if let Some((msg, good)) = &editor.notice {
-                ui.label(RichText::new(msg).color(if *good { OK } else { WARN }));
-            }
+    let header = if missing == 0 {
+        "Set up keys: all set".to_string()
+    } else {
+        format!(
+            "Set up keys: {missing} optional extra{} to set up",
+            if missing == 1 { "" } else { "s" }
+        )
+    };
+    // Folded by default: the feed list is the basics, keys are optional
+    // extras. A feed row that needs a key unfolds it (`open_keys_section`).
+    egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        Id::new(KEYS_SECTION_ID),
+        false,
+    )
+    .show_header(ui, |ui| {
+        ui.label(RichText::new(header).size(15.0).strong().color(TEXT_LEAD));
+    })
+    .body(|ui| {
+        for group in KEYS {
+            key_card(editor, ui, group, &in_file);
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Telegram needs a one-time sign-in from a terminal; see the \
-                     README section \"Telegram\".",
-                )
-                .color(TEXT_DIM)
-                .small(),
-            );
+        }
+        telegram_card(ui, telegram_ready);
+        if let Some((msg, good)) = &editor.notice {
+            ui.add_space(2.0);
+            ui.label(RichText::new(msg).color(if *good { OK } else { WARN }));
+        }
+        ui.add_space(6.0);
+        privacy_note(ui, &file);
+    });
+    ui.add_space(6.0);
+}
+
+/// What happens to a pasted key, in plain words. Every claim here is in
+/// docs/SAFETY_AND_PRIVACY.md hard rule 5 and the module docs above.
+fn privacy_note(ui: &mut Ui, file: &Path) {
+    crate::settings_screen::card(ui, |ui| {
+        ui.label(
+            RichText::new("Where your keys go")
+                .strong()
+                .color(TEXT_LEAD),
+        );
+        for line in [
+            "Saved only on this computer, never in the project folder.",
+            "Never shown again or written to the log: this page only says set or not set.",
+            "Each key is sent only to the service it belongs to.",
+            "New keys start working the next time you open the app.",
+        ] {
+            ui.horizontal(|ui| {
+                crate::style::dot_swatch(ui, OK);
+                ui.label(RichText::new(line).small().color(TEXT_DIM));
+            });
+        }
+        ui.label(
+            RichText::new(format!(
+                "File: {} (delete it to forget every saved key). Keys in the environment or a .env file win over it.",
+                file.display()
+            ))
+            .small()
+            .color(TEXT_DIM),
+        );
+    });
+}
+
+fn key_card(editor: &mut KeyEditor, ui: &mut Ui, group: &KeyGroup, in_file: &[String]) {
+    let all_set = group.fields.iter().all(|f| is_set(f.var));
+    let restart = group
+        .fields
+        .iter()
+        .any(|f| editor.saved_this_session.contains(&f.var));
+    crate::settings_screen::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(group.title).strong().color(TEXT_LEAD));
+                ui.label(RichText::new(group.unlocks).small().color(TEXT_DIM));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (text, colour) = if restart {
+                    ("Saved: restart to use", OK)
+                } else if all_set {
+                    ("Set", OK)
+                } else {
+                    ("Not set", WARN)
+                };
+                crate::settings_screen::pill(ui, text, colour);
+            });
         });
+        for field in group.fields {
+            key_row(editor, ui, field, in_file);
+        }
+        ui.hyperlink_to(
+            RichText::new(format!("{} ↗", group.get_it)).small(),
+            group.get_it_url,
+        );
+    });
 }
 
 fn key_row(editor: &mut KeyEditor, ui: &mut Ui, field: &KeyField, in_file: &[String]) {
     let saved_here = in_file.iter().any(|n| n == field.var);
-    let pending_restart = editor.saved_this_session.contains(&field.var);
+    let set = is_set(field.var) || saved_here;
+    let mut save_now = false;
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [130.0, 18.0],
-            egui::Label::new(RichText::new(field.label).color(TEXT_LEAD)),
-        );
+        ui.label(RichText::new(field.label).color(TEXT_DIM));
         let draft = editor.drafts.entry(field.var).or_default();
-        ui.add(
-            egui::TextEdit::singleline(draft)
-                .password(field.secret)
-                .hint_text(if is_set(field.var) || saved_here {
-                    "set — paste to replace"
-                } else {
-                    "paste here"
-                })
-                .desired_width(240.0),
-        )
-        .on_hover_text(format!("Stored as {}", field.var));
-
-        let (state, colour) = if pending_restart {
-            ("saved — restart the app to use it", OK)
-        } else if is_set(field.var) {
-            ("set", OK)
-        } else {
-            ("not set", WARN)
-        };
-        ui.label(RichText::new(state).color(colour).small());
-
+        let response = ui
+            .add(
+                egui::TextEdit::singleline(draft)
+                    .password(field.secret)
+                    .hint_text(if set {
+                        "set: paste a new one to replace it"
+                    } else {
+                        "paste here"
+                    })
+                    .desired_width(280.0),
+            )
+            .on_hover_text(format!("Stored as {}", field.var));
+        let has_text = !draft.trim().is_empty();
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && has_text {
+            save_now = true;
+        }
+        if ui
+            .add_enabled(has_text, egui::Button::new("Save"))
+            .on_hover_text("Saves to this computer only")
+            .clicked()
+        {
+            save_now = true;
+        }
         if saved_here
             && ui
                 .small_button("Remove")
@@ -294,8 +370,8 @@ fn key_row(editor: &mut KeyEditor, ui: &mut Ui, field: &KeyField, in_file: &[Str
                     editor.saved_this_session.retain(|v| *v != field.var);
                     editor.notice = Some((
                         format!(
-                            "Removed {}. Restart the app for it to take effect.",
-                            field.label
+                            "Removed the {}. Restart the app for it to take effect.",
+                            field.label.to_lowercase()
                         ),
                         true,
                     ));
@@ -307,31 +383,92 @@ fn key_row(editor: &mut KeyEditor, ui: &mut Ui, field: &KeyField, in_file: &[Str
             }
         }
     });
+    if save_now {
+        save_field(editor, &path(), field);
+    }
 }
 
-fn save_drafts(editor: &mut KeyEditor, file: &Path) {
-    let mut updates = Vec::new();
-    for (var, value) in &editor.drafts {
-        let v = value.trim();
-        if v.is_empty() {
-            continue;
-        }
-        if let Some(why) = reject_reason(v) {
-            editor.notice = Some((format!("{var}: {why}"), false));
-            return;
-        }
-        updates.push((*var, Some(v.to_string())));
-    }
-    match save(file, &updates) {
-        Ok(()) => {
-            for (var, _) in &updates {
-                if !editor.saved_this_session.contains(var) {
-                    editor.saved_this_session.push(var);
+/// Telegram cannot be set up from a text box (it needs an interactive sign-in
+/// that writes a local session file), so its card explains the two steps and
+/// offers the command to copy.
+fn telegram_card(ui: &mut Ui, ready: bool) {
+    crate::settings_screen::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Telegram chatter").strong().color(TEXT_LEAD));
+                ui.label(
+                    RichText::new(
+                        "Counts from public channels. Needs a dedicated Telegram account \
+                         and a one-time sign-in from a terminal.",
+                    )
+                    .small()
+                    .color(TEXT_DIM),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ready {
+                    crate::settings_screen::pill(ui, "ID and hash set", OK);
+                } else {
+                    crate::settings_screen::pill(ui, "Needs sign-in", WARN);
                 }
+            });
+        });
+        // The ID and hash being set says nothing about the session file the
+        // sign-in writes, so the sign-in step stays visible either way; the
+        // Telegram feed row below reports whether it is actually signed in.
+        let step1 = if ready {
+            "1. TELEGRAM_API_ID and TELEGRAM_API_HASH are set."
+        } else {
+            "1. Put TELEGRAM_API_ID and TELEGRAM_API_HASH in a .env file."
+        };
+        ui.label(
+            RichText::new(step1)
+                .small()
+                .color(if ready { OK } else { TEXT_DIM }),
+        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("2. Sign in once, in a terminal:")
+                    .small()
+                    .color(TEXT_DIM),
+            );
+            ui.label(
+                RichText::new(TELEGRAM_LOGIN_CMD)
+                    .monospace()
+                    .small()
+                    .color(TEXT_LEAD),
+            );
+            if ui.small_button("Copy").clicked() {
+                ui.ctx().copy_text(TELEGRAM_LOGIN_CMD.to_string());
             }
-            editor.drafts.clear();
+        });
+        ui.hyperlink_to(
+            RichText::new("Get an API ID and hash ↗").small(),
+            "https://my.telegram.org/apps",
+        );
+    });
+}
+
+/// Save one field's draft. Drafts for other fields are left alone.
+fn save_field(editor: &mut KeyEditor, file: &Path, field: &KeyField) {
+    let Some(value) = editor.drafts.get(field.var).map(|v| v.trim().to_string()) else {
+        return;
+    };
+    if value.is_empty() {
+        return;
+    }
+    if let Some(why) = reject_reason(&value) {
+        editor.notice = Some((format!("{}: {why}", field.label), false));
+        return;
+    }
+    match save(file, &[(field.var, Some(value))]) {
+        Ok(()) => {
+            if !editor.saved_this_session.contains(&field.var) {
+                editor.saved_this_session.push(field.var);
+            }
+            editor.drafts.remove(field.var);
             editor.notice = Some((
-                "Saved. Close and reopen the app to start using the new keys.".into(),
+                "Saved. Close and reopen the app to start using it.".into(),
                 true,
             ));
         }
@@ -383,6 +520,17 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("PATH="));
         assert!(text.contains("GEMINI_API_KEY='k'"));
+    }
+
+    /// The command the Telegram card copies must be the one the README
+    /// documents.
+    #[test]
+    fn telegram_command_matches_the_readme() {
+        let readme = include_str!("../../../README.md");
+        assert!(
+            readme.contains(TELEGRAM_LOGIN_CMD),
+            "README lost {TELEGRAM_LOGIN_CMD}"
+        );
     }
 
     #[test]
