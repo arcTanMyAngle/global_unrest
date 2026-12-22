@@ -119,9 +119,14 @@ async fn streamed_posts_are_scanned_and_a_completed_rollup_is_drained() {
 
 #[tokio::test]
 async fn an_in_progress_window_stays_pending_until_it_completes() {
+    // Stamp the post mid-way through the *next* one-second window. Stamping
+    // it "now" raced the second boundary: if the immediate fetch below ran in
+    // the following second, the window had already completed and the test
+    // failed under load or after a clock jump (sleep/resume).
+    let post_window = Utc::now().timestamp() + 1;
     let url = serve_once(vec![post_message(
         "protest breaks out in Nairobi",
-        Utc::now().timestamp_micros(),
+        post_window * 1_000_000 + 500_000,
     )])
     .await;
 
@@ -139,7 +144,11 @@ async fn an_in_progress_window_stays_pending_until_it_completes() {
         "the window the post landed in is still in progress"
     );
 
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    // Wait until the post's window has ended, with margin.
+    let window_end = chrono::DateTime::from_timestamp(post_window + 1, 0).unwrap()
+        + ChronoDuration::milliseconds(300);
+    let wait = (window_end - Utc::now()).to_std().unwrap_or_default();
+    tokio::time::sleep(wait).await;
 
     let after = src
         .fetch(window(), &SourceFilters::default())

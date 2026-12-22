@@ -401,7 +401,7 @@ images.
 | [docs/SCORING.md](docs/SCORING.md) | Transparent scoring and baseline design. |
 | [docs/VISUALIZATION.md](docs/VISUALIZATION.md) | Shipped V1-V3 visualization decisions and guardrails. |
 | [docs/SAFETY_AND_PRIVACY.md](docs/SAFETY_AND_PRIVACY.md) | Hard safety rules, licensing, bias, retention, and Daily Events/media boundaries. |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestone record, open operational items, and the v1.0.0 finish line. |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestone record, open operational items, and optional post-1.0 work. |
 | [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) | Build/linking traps, source behavior that looks like a bug, and verification discipline. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow and verification requirements. |
 | [CHANGELOG.md](CHANGELOG.md) | Milestone-tied release history. |
@@ -419,8 +419,8 @@ shipped: UCDP GED, Wikipedia current events, city crime counts, and the
 Telegram catalog, with ACLED moved to worker/API-only. Voluntary on-scene
 publishing, formerly M9, is deferred as M12.
 
-Next: the v1.0.0 release. The remaining work is the "Finish line" plan in
-[docs/ROADMAP.md](docs/ROADMAP.md).
+v1.0.0 is released. Open operational items and optional post-1.0 work are
+in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Safety, data, and attribution
 
