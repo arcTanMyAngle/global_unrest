@@ -2,7 +2,6 @@
 //! region's detail and its event ledger, or the empty state.
 
 use chrono::DateTime;
-use core_types::SignalFamily;
 use core_types::{AttributionSubject, attribution_for};
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Vec2};
 
@@ -29,9 +28,10 @@ impl App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        match self.selected_cell {
-                            Some(cell) => self.inspector_selection(ui, cell),
-                            None => Self::inspector_empty_state(ui),
+                        if self.place.selected.is_some() {
+                            self.inspector_selection(ui);
+                        } else {
+                            Self::inspector_empty_state(ui);
                         }
                         ui.add_space(6.0);
                         ui.separator();
@@ -63,9 +63,9 @@ impl App {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(
-                        "Click anywhere on the map to see what is being reported \
-                         there. Hover a marker for a quick look, or pick one of the \
-                         top movers below.",
+                        "Search a country or city on the map, or click anywhere to \
+                         see what is being reported there. Hover a marker for a quick \
+                         look, or pick one of the top movers below.",
                     )
                     .color(TEXT_DIM),
                 );
@@ -255,15 +255,10 @@ impl App {
         }
     }
 
-    /// Human-readable name for a cell, from the bundled country polygons.
-    /// Falls back to the cell id: over open ocean there is no country to name,
-    /// and inventing one would be worse than showing the raw key.
+    /// Human-readable name for a cell: the city in it, else the country it
+    /// is part of, else the raw key over open water — never inventing one.
     fn cell_label(&self, cell: u64) -> String {
-        geo_utils::cell_center_lonlat(cell)
-            .ok()
-            .and_then(|(lon, lat)| self.countries.country_at(lon, lat))
-            .map(|c| format!("{} ({})", c.name, c.iso_a3))
-            .unwrap_or_else(|| format!("cell {cell:#x}"))
+        self.place.gazetteer.area_name(&self.countries, cell)
     }
 
     /// Ranked spike regions in the current window (docs/VISUALIZATION.md V2
@@ -367,34 +362,57 @@ impl App {
         }
     }
 
-    fn inspector_selection(&mut self, ui: &mut egui::Ui, cell: u64) {
+    fn inspector_selection(&mut self, ui: &mut egui::Ui) {
+        let Some(place) = self.place.selected.clone() else {
+            return;
+        };
         let mut clear = false;
+        let mut whole_country = false;
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(
-                    self.selected_label
-                        .as_deref()
-                        .unwrap_or("Open water / no country"),
-                )
-                .size(18.0)
-                .strong()
-                .color(crate::style::TEXT_STRONG),
+                RichText::new(&place.title)
+                    .size(18.0)
+                    .strong()
+                    .color(crate::style::TEXT_STRONG),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 clear = ui.button("Clear").on_hover_text("Deselect (Esc)").clicked();
             });
         });
-        ui.label(
-            RichText::new(format!(
-                "H3 cell {cell:#x} · res 3 · in the selected time window"
-            ))
-            .color(TEXT_DIM)
-            .small(),
-        );
+        let scope_note = match place.cell() {
+            Some(cell) => format!("{} · H3 {cell:#x}", place.subtitle),
+            None => place.subtitle.clone(),
+        };
+        ui.label(RichText::new(scope_note).color(TEXT_DIM).small());
+        if let Some((name, _)) = &place.country {
+            whole_country = ui
+                .small_button(format!("All of {name} →"))
+                .on_hover_text("Step out to every record tagged with this country")
+                .clicked();
+        }
         if clear {
             self.clear_selection();
             return;
         }
+        if whole_country {
+            self.widen_to_country();
+            return;
+        }
+
+        ui.add_space(6.0);
+        // One card per family, never a combined total (CLAUDE.md product
+        // rule 1, docs/SIGNAL_MODEL.md): four units, never added together.
+        self.briefing_section(ui);
+        if self.place.briefing.as_ref().is_some_and(|b| b.is_empty()) {
+            ui.label(
+                RichText::new(
+                    "Nothing recorded here in this time window. Try a longer window in \
+                     the timeline below, or pick a brighter spot on the map.",
+                )
+                .color(TEXT_DIM),
+            );
+        }
+        self.family_timeline(ui);
 
         let Some(detail) = &self.detail else {
             ui.horizontal(|ui| {
@@ -403,89 +421,14 @@ impl App {
             });
             return;
         };
-
         if detail.counts_by_kind.is_empty() {
-            ui.add_space(8.0);
-            ui.label(RichText::new("Nothing recorded here in this time window.").color(TEXT_DIM));
-            ui.label(
-                RichText::new(
-                    "Try a longer window in the timeline below, or pick a brighter spot \
-                     on the map.",
-                )
-                .color(TEXT_DIM),
-            );
+            // The ledger still renders (empty) below; nothing else has rows.
+            if let Some(offset) = self.event_ledger(ui) {
+                self.set_ledger_offset(offset);
+            }
             return;
         }
-
-        // One section per family, never a combined total (CLAUDE.md product
-        // rule 1, docs/SIGNAL_MODEL.md). The counts below are in four
-        // different units and are deliberately never added together.
-        let family_total = |family: SignalFamily| -> u32 {
-            detail
-                .counts_by_kind
-                .iter()
-                .filter(|(k, _)| k.family() == family)
-                .map(|(_, c)| *c)
-                .sum()
-        };
-
-        ui.add_space(6.0);
-        ui.label(RichText::new("Media attention").strong());
-        ui.label(format!(
-            "{} attention records · {} articles · {} distinct outlets",
-            family_total(SignalFamily::MediaAttention),
-            detail.total_articles,
-            detail.distinct_outlets
-        ));
-
-        ui.add_space(6.0);
-        ui.label(RichText::new("Event data").strong());
-        let mut any_events = false;
-        for (kind, count) in &detail.counts_by_kind {
-            if kind.family() == SignalFamily::RecordedEvent {
-                any_events = true;
-                ui.horizontal(|ui| {
-                    crate::style::dot_swatch(ui, self.map.style.marker_color(*kind));
-                    ui.label(format!("{} × {}", count, kind.label()));
-                });
-            }
-        }
-        if !any_events {
-            ui.label(RichText::new("none in window").color(TEXT_DIM));
-        }
-
-        // Official alerts are events, but they are not unrest — they are a
-        // jurisdiction issuing a warning. Separate heading so a busy weather
-        // day cannot read as a busy unrest day.
-        let alerts = family_total(SignalFamily::OfficialAlert);
-        if alerts > 0 {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Official alerts").strong());
-            ui.horizontal(|ui| {
-                crate::style::dot_swatch(ui, self.map.style.marker_alert);
-                ui.label(format!("{alerts} issued by an official source"));
-            });
-        }
-
-        // Aggregate chatter: counts of posts, with no author, text, or post
-        // id behind them, and no claim that anything happened here.
-        let chatter_rollups = family_total(SignalFamily::Chatter);
-        if chatter_rollups > 0 {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Aggregate chatter").strong());
-            ui.horizontal(|ui| {
-                crate::style::dot_swatch(ui, self.map.style.marker_chatter);
-                ui.label(format!(
-                    "{} posts across {chatter_rollups} aggregate windows",
-                    detail.chatter_posts
-                ));
-            });
-            ui.label(
-                RichText::new("volume only · not coverage, not a report of an event")
-                    .color(TEXT_DIM)
-                    .size(11.0),
-            );
-        }
+        self.headline_groups(ui);
 
         // Video is opt-in: show only URLs carried by real source metadata as
         // candidates, and never fetch or autoplay third-party content. A
@@ -545,7 +488,7 @@ impl App {
             );
         }
 
-        let area = self.selected_label.as_deref().unwrap_or("selected area");
+        let area = place.title.as_str();
         let context = detail
             .source_links
             .iter()
@@ -637,6 +580,16 @@ impl App {
                     .small(),
                 );
             }
+            None if place.cell().is_none() => {
+                ui.label(
+                    RichText::new(
+                        "Scores are per hex and do not add up to a country; the family \
+                         comparisons above are the country-level view.",
+                    )
+                    .color(TEXT_DIM)
+                    .small(),
+                );
+            }
             None => {
                 ui.label(RichText::new("no bucket data in window").color(TEXT_DIM));
             }
@@ -667,31 +620,6 @@ impl App {
                     );
                 }
             });
-        }
-
-        if !detail.headlines.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Headlines (metadata only)").strong());
-            for row in &detail.headlines {
-                let color = self.map.style.marker_color(row.kind);
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(color, "▪");
-                    ui.label(
-                        RichText::new(fmt_ts(row.ts_epoch_s))
-                            .color(TEXT_DIM)
-                            .small(),
-                    );
-                });
-                ui.label(&row.headline);
-                if !row.outlet_domains.is_empty() {
-                    ui.label(
-                        RichText::new(row.outlet_domains.join(", "))
-                            .color(TEXT_DIM)
-                            .small(),
-                    );
-                }
-                ui.add_space(4.0);
-            }
         }
 
         // Last: the ledger is the only unbounded-length section, so putting it
