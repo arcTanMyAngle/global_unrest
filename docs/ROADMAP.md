@@ -46,10 +46,6 @@ Post-1.0 work on `main` is listed under Unreleased in CHANGELOG.md.
 
 ## Open operational items
 
-- **Dependabot PRs #20–#23** (opened 2026-12-20). #20 egui-stack, #21 flate2,
-  and #22 github-actions pass CI. #23, the 21-crate cargo group, fails CI and
-  needs a look before it merges (**Opus** if it is feature wiring or linking;
-  read ENGINEERING_NOTES first).
 - **GDELT dump stamp offset.** The dump stamped `T` is uploaded about 12
   minutes *before* `T`, so the coverage ledger's `[T, T+15m)` window may
   really describe `[T-15m, T)`. Record counts are unaffected, but the GKG

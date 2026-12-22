@@ -393,18 +393,10 @@ authorized deployment only, LES_API_ALLOW_ACLED=1. Read
 - The development profile optimizes dependencies to keep map rendering and
   geospatial math responsive while workspace crates retain fast incremental
   builds. If cold builds are painful, use sccache through RUSTC_WRAPPER.
-- Dependabot keeps migrations out of routine-patch PRs
-  (`.github/dependabot.yml`). Cargo updates arrive as `egui-stack`
-  (eframe/egui/epaint/wgpu, which move together), `archive` (zip/flate2),
-  `benchmarks` (criterion), and a `cargo-dependencies` catch-all; Actions
-  updates as a single `github-actions` PR, because split Actions groups
-  conflicted on the shared `release.yml` checkout lines. Both ecosystems run
-  monthly (security updates still arrive immediately). `release.yml` runs
-  only on a tag push, so read an Actions PR's major-version release notes
-  before merging and keep its actions SHA-pinned. Add a new group rather than
-  widening the catch-all whenever an upgrade would need its own review — and
-  for an `egui-stack` PR, check that eframe still rides the pinned wgpu major
-  (the `Cargo.toml` comment and CLAUDE.md name it; bump them together, never
-  wgpu alone), and merging requires a real desktop build plus a live
-  run, because clippy accepts a renderer that draws nothing (see
+- Dependabot is off (no `.github/dependabot.yml`); dependencies are updated
+  deliberately, when a change needs it or `cargo deny` flags an advisory.
+  An egui/eframe bump must keep wgpu on the major eframe rides (the
+  `Cargo.toml` comment and CLAUDE.md name it; bump them together, never wgpu
+  alone) and needs a real desktop build plus a live run, because clippy
+  accepts a renderer that draws nothing (see
   [ENGINEERING_NOTES.md](ENGINEERING_NOTES.md#build-and-linking)).
