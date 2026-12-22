@@ -16,6 +16,11 @@ project with no published crate API to stabilize against.
   A theme allowlist, a recurrence check and a tone check keep about one
   article in six. Each article counts once per map cell, and GKG records now
   carry their headline. GKG downloads about 470 MB a day.
+- **Fewer, firmer GDELT event markers.** GDELT Events keeps only protests
+  and violence (CAMEO 14, 18–20) that are an article's lead event. Force
+  posture, recalled ambassadors and arrests (CAMEO 15–17) no longer appear,
+  and GDELT no longer adds to the "disruption" kind. About 40% of the
+  previous markers remain.
 
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a

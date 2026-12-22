@@ -2,8 +2,9 @@
 //! export (`tests/data/events_sample.export.CSV`, 61 tab-separated columns).
 //! Offline acceptance for M3 step 2 — never touches the network.
 //!
-//! The fixture exercises every branch: kept unrest kinds (protest / conflict /
-//! disruption), a skipped cooperation row, a skipped ungeocoded row, a
+//! The fixture exercises every branch: kept unrest kinds (protest / conflict),
+//! a skipped "exhibit force" (CAMEO 15) row, a skipped cooperation row, a
+//! skipped ungeocoded row, a
 //! country-precision event, and a malformed (bad-coordinate) row that must be
 //! reported rather than dropped. It is also zipped in memory to prove the
 //! `.CSV.zip` unpack path round-trips.
@@ -35,10 +36,10 @@ fn events_export_normalizes_with_skips_and_failures() {
         }
     }
 
-    // 4 kept (protest, conflict, disruption, country conflict);
-    // 2 skipped (cooperation, ungeocoded); 1 failed (bad coordinates).
-    assert_eq!(events_out.len(), 4);
-    assert_eq!(skipped, 2);
+    // 3 kept (protest, conflict, country conflict); 3 skipped (exhibit
+    // force, cooperation, ungeocoded); 1 failed (bad coordinates).
+    assert_eq!(events_out.len(), 3);
+    assert_eq!(skipped, 3);
     assert_eq!(failures.len(), 1);
     assert!(matches!(
         failures[0],
@@ -57,12 +58,7 @@ fn events_export_normalizes_with_skips_and_failures() {
     let kinds: Vec<EventKind> = events_out.iter().map(|e| e.kind).collect();
     assert_eq!(
         kinds,
-        [
-            EventKind::Protest,
-            EventKind::Conflict,
-            EventKind::Disruption,
-            EventKind::Conflict,
-        ]
+        [EventKind::Protest, EventKind::Conflict, EventKind::Conflict]
     );
 
     // Spot-check the Paris protest end to end.
@@ -74,7 +70,7 @@ fn events_export_normalizes_with_skips_and_failures() {
     assert_eq!(paris.outlet_domains, vec!["globalwire.example"]);
 
     // The country-precision Russia row never renders as a point.
-    let russia = &events_out[3];
+    let russia = &events_out[2];
     assert_eq!(russia.country_iso, "RUS");
     assert_eq!(russia.location_precision, LocationPrecision::Country);
     assert!(!russia.location_precision.renders_as_point());

@@ -134,6 +134,10 @@ pass a civic-attention theme gate enter, one record per article per H3 cell
 `MentionedPlace` and render spatially, while the DOC `PublisherOrigin`
 exclusion stays in force — DOC still resolves only the publisher.
 
+GDELT Events stays in `RecordedEvent` and feeds `unrest_score`, but only its
+protest and violence roots (CAMEO 14, 18–20) that are an article's root event;
+it no longer emits `Disruption` (docs/SCORING.md).
+
 NOAA alerts and city crime totals are `ReportingJurisdiction`. ACLED, UCDP GED, GDELT Events,
 Wikipedia current events (country precision), and IODA are `EventSite`. Chatter rollups are `MentionedPlace` — a place named in
 posts, not a location taken from any person.

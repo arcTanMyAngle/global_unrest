@@ -38,6 +38,19 @@ combined_signal =
 Every component is normalized to **[0, 1]**, so `combined_signal` is also in
 [0, 1] and the UI renders each as a plain bar.
 
+### GDELT Events in the unrest term
+
+GDELT Events is machine-coded from news text, so it reaches `unrest_score`
+only through filters in `source-gdelt::events`. A row must be CAMEO root
+14 (protest → `Protest`) or 18–20 (assault, fight, mass violence →
+`Conflict`), and it must be its article's root event (`IsRootEvent = 1`, the
+lead-paragraph event rather than background). Roots 15 "exhibit force", 16
+"reduce relations" and 17 "coerce" are skipped; 15 and 16 used to enter as
+`Disruption`. GDELT Events therefore never contributes the `disruption`
+kind weight (IODA outages still do). There is no `NumSources` floor, because
+a fresh dump carries NumSources = 1 on about 99% of rows (docs/DATA_MODEL.md).
+`severity` is the hostile half of the Goldstein scale.
+
 ## What each component is allowed to see
 
 Membership is decided by `SignalFamily`, not by `EventKind`, and the matrix
