@@ -167,6 +167,10 @@ impl App {
             match result {
                 Ok(points) => {
                     self.histogram_raw = points;
+                    // The stale-cache anchor reads the histogram, which lands
+                    // after the extent reply, so re-sync (and re-query if the
+                    // window moved) once it is here.
+                    self.follow_now_without_new_data();
                     self.rebuild_histogram();
                 }
                 Err(e) => tracing::error!("timeline histogram query: {e}"),
