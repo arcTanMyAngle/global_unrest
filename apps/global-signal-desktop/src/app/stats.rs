@@ -16,6 +16,8 @@ pub struct QueryStats {
     /// Non-query happenings worth counting alongside (a batch arriving, a
     /// reply landing), kept apart so they never inflate the query total.
     marks: BTreeMap<&'static str, u64>,
+    /// Send-to-landing time per query kind: (samples, total).
+    latency: BTreeMap<&'static str, (u64, std::time::Duration)>,
     /// Bumped on the storage actor thread after every command it ran (the
     /// repaint notifier), so it counts executed work, not requests.
     executed: Arc<AtomicU64>,
@@ -26,6 +28,7 @@ pub struct QueryStats {
 pub struct QuerySnapshot {
     pub issued: BTreeMap<&'static str, u64>,
     pub marks: BTreeMap<&'static str, u64>,
+    pub latency: BTreeMap<&'static str, (u64, std::time::Duration)>,
     pub executed: u64,
 }
 
@@ -44,10 +47,19 @@ impl QueryStats {
         *self.marks.entry(what).or_insert(0) += 1;
     }
 
+    /// A query of `kind` landed `took` after it was sent (queue wait
+    /// behind other commands included).
+    pub fn latency(&mut self, kind: &'static str, took: std::time::Duration) {
+        let slot = self.latency.entry(kind).or_default();
+        slot.0 += 1;
+        slot.1 += took;
+    }
+
     pub fn snapshot(&self) -> QuerySnapshot {
         QuerySnapshot {
             issued: self.issued.clone(),
             marks: self.marks.clone(),
+            latency: self.latency.clone(),
             executed: self.executed.load(Ordering::Relaxed),
         }
     }
@@ -71,11 +83,18 @@ impl QuerySnapshot {
         };
         let (total, issued) = diff(&self.issued, &earlier.issued);
         let (_, marks) = diff(&self.marks, &earlier.marks);
-        let line = if marks.is_empty() {
+        let mut line = if marks.is_empty() {
             issued
         } else {
             format!("{issued} | {marks}")
         };
+        for (kind, (n, total)) in &self.latency {
+            let (n0, t0) = earlier.latency.get(kind).copied().unwrap_or_default();
+            if *n > n0 {
+                let mean = (*total - t0) / (*n - n0) as u32;
+                line.push_str(&format!(" | {kind}~{:.1}ms", mean.as_secs_f64() * 1e3));
+            }
+        }
         (total, self.executed - earlier.executed, line)
     }
 }

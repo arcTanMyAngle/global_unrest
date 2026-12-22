@@ -233,7 +233,8 @@ impl App {
     /// when a newer one is already wanted: it is at most one step behind,
     /// and showing it keeps the map moving through a drag.
     pub(super) fn poll_map_queries(&mut self) {
-        if let Some((_, result)) = self.map_queries.alerts.take() {
+        if let Some((_, result, took)) = self.map_queries.alerts.take() {
+            self.stats.latency("alerts", took);
             match result {
                 Ok(cells) => {
                     self.alert_cells = cells;
@@ -242,7 +243,8 @@ impl App {
                 Err(e) => tracing::error!("alert cells query: {e}"),
             }
         }
-        if let Some((key, result)) = self.map_queries.buckets.take() {
+        if let Some((key, result, took)) = self.map_queries.buckets.take() {
+            self.stats.latency("buckets", took);
             match (key, result) {
                 (BucketKey::Window, Ok(buckets)) => {
                     self.stats.mark("landed_buckets");
@@ -273,7 +275,8 @@ impl App {
                 (_, Err(e)) => tracing::error!("bucket query: {e}"),
             }
         }
-        if let Some((_, result)) = self.map_queries.points.take() {
+        if let Some((_, result, took)) = self.map_queries.points.take() {
+            self.stats.latency("points", took);
             match result {
                 Ok(points) => {
                     self.stats.mark("landed_points");

@@ -31,6 +31,8 @@ enum Act {
     Play(bool),
     /// "Back to now" (the strip's `FollowNow`).
     FollowNow,
+    /// Pick a window length, as the timeline's segmented control does.
+    Window(super::WindowLen),
     /// Click the n-th top mover; the phase then waits for its inspector.
     ClickMover(usize),
     /// A minimum-confidence slider drag: one value per frame.
@@ -98,6 +100,14 @@ fn phases() -> Vec<BenchPhase> {
                     to: 0.0,
                     frames: 40,
                 },
+            ],
+        },
+        BenchPhase {
+            name: "window 7 days and back",
+            acts: vec![
+                Window(super::WindowLen::D7),
+                Wait(500),
+                Window(super::WindowLen::D1),
             ],
         },
         BenchPhase {
@@ -380,6 +390,12 @@ impl App {
                 }
             }
             Act::FollowNow => {
+                self.timeline.auto_follow = true;
+                self.sync_window_to_now();
+                self.mark_dirty();
+            }
+            Act::Window(len) => {
+                self.timeline.len = len;
                 self.timeline.auto_follow = true;
                 self.sync_window_to_now();
                 self.mark_dirty();

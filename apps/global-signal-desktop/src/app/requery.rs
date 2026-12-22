@@ -28,6 +28,8 @@ pub struct Slot<T, K> {
     due: Option<Instant>,
     /// When the current debounced want began, for `MAX_WAIT`.
     first_want: Option<Instant>,
+    /// When the in-flight request was sent, for latency accounting.
+    fired_at: Option<Instant>,
 }
 
 impl<T, K> Default for Slot<T, K> {
@@ -37,6 +39,7 @@ impl<T, K> Default for Slot<T, K> {
             wanted: false,
             due: None,
             first_want: None,
+            fired_at: None,
         }
     }
 }
@@ -76,6 +79,7 @@ impl<T, K> Slot<T, K> {
     /// Record the request just sent.
     pub fn fired(&mut self, key: K, reply: Reply<T>) {
         self.inflight = Some((key, reply));
+        self.fired_at = Some(Instant::now());
         self.wanted = false;
         self.due = None;
         self.first_want = None;
@@ -88,11 +92,13 @@ impl<T, K> Slot<T, K> {
         self.first_want = None;
     }
 
-    /// The in-flight answer, if it has landed, with what it asked for.
-    pub fn take(&mut self) -> Option<(K, Result<T, StorageError>)> {
+    /// The in-flight answer, if it has landed, with what it asked for and
+    /// how long it took from send to landing.
+    pub fn take(&mut self) -> Option<(K, Result<T, StorageError>, Duration)> {
         let result = self.inflight.as_ref()?.1.try_take()?;
         let (key, _) = self.inflight.take()?;
-        Some((key, result))
+        let took = self.fired_at.take().map_or(Duration::ZERO, |t| t.elapsed());
+        Some((key, result, took))
     }
 
     /// Nothing wanted and nothing in flight.
