@@ -14,7 +14,7 @@ use daily_digest::{DayDigest, DayKey, DigestFacts};
 use geo_utils::CountryIndex;
 use renderer::{BasemapLayer, MapStyle, TileId};
 use storage::{
-    DigestDay, EpochWindow, EventPoint, ExportReport, IngestLogRow, IngestReport, RegionDetail,
+    DigestDay, EpochWindow, ExportReport, IngestLogRow, IngestReport, RegionDetail,
     RegionEventsPage, RegionHistoryPoint, Reply, SettingsDb, StorageHandle, TimelineHistogramPoint,
 };
 
@@ -28,7 +28,9 @@ use crate::video::VideoPlayer;
 mod bench;
 mod filters;
 mod layers;
+mod map_queries;
 mod poll;
+mod requery;
 mod state;
 mod stats;
 
@@ -121,9 +123,8 @@ pub struct App {
     filters_dirty_since: Option<std::time::Instant>,
     dirty: bool,
 
-    pending_buckets: Option<Reply<Vec<RegionBucket>>>,
-    pending_points: Option<Reply<Vec<EventPoint>>>,
-    pending_alerts: Option<Reply<Vec<storage::AlertCell>>>,
+    /// The window queries behind the map layers (`map_queries.rs`).
+    map_queries: map_queries::MapQueries,
     /// NOAA alert cells in the current window, kept at storage resolution so
     /// the overlay can re-roll to a different H3 parent on zoom without a new
     /// query — the same contract `window_buckets` has for the heatmap.
@@ -369,9 +370,7 @@ impl App {
             filters_dirty_since: None,
             filters,
             dirty: false,
-            pending_buckets: None,
-            pending_points: None,
-            pending_alerts: None,
+            map_queries: map_queries::MapQueries::default(),
             alert_cells: Vec::new(),
             bucket_count: 0,
             window_buckets: Vec::new(),
@@ -689,31 +688,6 @@ impl App {
         self.pending_digest_facts = Some(self.store.digest_facts(day));
     }
 
-    fn fire_queries(&mut self) {
-        let Some(window) = self.current_window() else {
-            return;
-        };
-        let themes = (!self.filters.themes.is_empty()).then(|| self.filters.themes.clone());
-        self.stats.note("buckets");
-        self.stats.note("points");
-        self.stats.note("alerts");
-        self.pending_buckets = Some(self.store.query_buckets(window, themes.clone()));
-        self.pending_points = Some(self.store.query_points(
-            window,
-            Some(self.filters.kinds_for_query()),
-            themes,
-            self.filters.min_confidence,
-            self.filters.video_only,
-        ));
-        self.pending_alerts = Some(self.store.alert_cells(window));
-        if let Some(cell) = self.selected_cell {
-            // The window moved under the existing page, so the old offset no
-            // longer points at the same rows.
-            self.ledger_offset = 0;
-            self.fire_region_queries(cell, window);
-        }
-    }
-
     fn advance_playback(&mut self, ctx: &egui::Context) {
         if !self.timeline.playing || self.extent.is_none() {
             return;
@@ -947,9 +921,8 @@ impl eframe::App for App {
             }
         }
 
-        if self.dirty && matches!(self.phase, Phase::Ready) {
-            self.dirty = false;
-            self.fire_queries();
+        if matches!(self.phase, Phase::Ready) {
+            self.pump_map_queries(&ctx);
         }
         self.request_tiles(&ctx);
         self.persist_settings(&ctx);

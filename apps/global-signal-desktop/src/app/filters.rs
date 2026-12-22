@@ -3,7 +3,7 @@
 
 use super::state::FilterSave;
 
-use super::{App, Filters};
+use super::App;
 
 /// How long changed filters wait before they are written to settings. A
 /// slider drag or a burst of typing changes `Filters` every frame; writing
@@ -40,11 +40,6 @@ impl Drop for App {
 }
 
 impl App {
-    /// The map filter panel changed `filters` (from `before`).
-    pub(crate) fn on_filters_edited(&mut self, _before: &Filters) {
-        self.mark_dirty();
-    }
-
     /// Debounced filter persistence (see `FILTER_SAVE_DEBOUNCE`): a slider
     /// drag costs one write on release, not one per frame.
     pub(super) fn persist_settings(&mut self, ctx: &egui::Context) {

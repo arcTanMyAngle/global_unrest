@@ -203,47 +203,8 @@ impl App {
             });
         }
 
-        if let Some(reply) = &self.pending_alerts
-            && let Some(result) = reply.try_take()
-        {
-            self.pending_alerts = None;
-            match result {
-                Ok(cells) => {
-                    self.alert_cells = cells;
-                    self.rebuild_alerts();
-                }
-                Err(e) => tracing::error!("alert cells query: {e}"),
-            }
-        }
-
         // 3. Window queries → rebuild layers.
-        if let Some(reply) = &self.pending_buckets
-            && let Some(result) = reply.try_take()
-        {
-            self.pending_buckets = None;
-            match result {
-                Ok(buckets) => {
-                    self.stats.mark("landed_buckets");
-                    self.window_buckets = buckets;
-                    self.rebuild_heatmap();
-                    self.rebuild_halos();
-                    self.rebuild_top_movers();
-                }
-                Err(e) => tracing::error!("bucket query: {e}"),
-            }
-        }
-        if let Some(reply) = &self.pending_points
-            && let Some(result) = reply.try_take()
-        {
-            self.pending_points = None;
-            match result {
-                Ok(points) => {
-                    self.stats.mark("landed_points");
-                    self.rebuild_markers(points);
-                }
-                Err(e) => tracing::error!("point query: {e}"),
-            }
-        }
+        self.poll_map_queries();
         if let Some(reply) = &self.pending_detail
             && let Some(result) = reply.try_take()
         {
