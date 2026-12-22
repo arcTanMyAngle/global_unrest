@@ -33,6 +33,9 @@ enum Act {
     FollowNow,
     /// Pick a window length, as the timeline's segmented control does.
     Window(super::WindowLen),
+    /// Time storage calls directly, blocking (bench only): the map's points
+    /// query over the last day and week, and the theme vocabulary.
+    TimeQueries,
     /// Click the n-th top mover; the phase then waits for its inspector.
     ClickMover(usize),
     /// A minimum-confidence slider drag: one value per frame.
@@ -51,6 +54,10 @@ struct BenchPhase {
 fn phases() -> Vec<BenchPhase> {
     use Act::*;
     let mut v = vec![
+        BenchPhase {
+            name: "direct query timing",
+            acts: vec![TimeQueries],
+        },
         BenchPhase {
             name: "display toggles x6",
             acts: vec![
@@ -394,6 +401,7 @@ impl App {
                 self.sync_window_to_now();
                 self.mark_dirty();
             }
+            Act::TimeQueries => self.bench_time_queries(),
             Act::Window(len) => {
                 self.timeline.len = len;
                 self.timeline.auto_follow = true;
@@ -409,6 +417,49 @@ impl App {
             },
             Act::Wait(_) | Act::DragConfidence { .. } => unreachable!("multi-frame acts"),
         }
+    }
+}
+
+impl App {
+    /// Mean wall time of a few blocking storage calls, with the actor idle.
+    fn bench_time_queries(&mut self) {
+        const REPS: u32 = 5;
+        let Some((_, end)) = self.current_window() else {
+            return;
+        };
+        for (label, days) in [("1d", 1), ("7d", 7)] {
+            let window = (end - days * 86_400, end);
+            let t = Instant::now();
+            let mut rows = 0;
+            for _ in 0..REPS {
+                rows = self
+                    .store
+                    .query_points(
+                        window,
+                        Some(self.filters.kinds_for_query()),
+                        None,
+                        self.filters.min_confidence,
+                        self.filters.video_only,
+                    )
+                    .wait()
+                    .map_or(0, |p| p.len());
+            }
+            tracing::info!(
+                target: "les::bench",
+                "  points {label}: {:.1} ms mean, {rows} rows",
+                t.elapsed().as_secs_f64() * 1e3 / f64::from(REPS)
+            );
+        }
+        let t = Instant::now();
+        let mut themes = 0;
+        for _ in 0..REPS {
+            themes = self.store.theme_vocab().wait().map_or(0, |v| v.len());
+        }
+        tracing::info!(
+            target: "les::bench",
+            "  theme vocab: {:.1} ms mean, {themes} themes",
+            t.elapsed().as_secs_f64() * 1e3 / f64::from(REPS)
+        );
     }
 }
 
