@@ -169,6 +169,12 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
 
 ## Source-specific behavior that is not a bug
 
+- **GDELT Events `NumSources` is about 1 at first sighting, so it cannot be
+  a noise floor.** GDELT writes each event once, in the 15-minute export
+  where it is first seen, and never re-emits it with grown counts: on four
+  live windows (2026-12-22) NumSources was 1 on ~99% of rows, and a floor of
+  3 kept 0–1 events per window. Corroboration has to come from the Mentions
+  feed, counted per `GLOBALEVENTID` across later windows.
 - **GDELT DOC has no per-article coordinates** — source-country precision
   only, which is why DOC attention shades regions and never renders a point.
   Watch the FIPS/ISO collisions (AU/AS, CH/SZ, CI).
