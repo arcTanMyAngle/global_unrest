@@ -265,6 +265,7 @@ repository, is written by the app, and is shown only as set/not set.
 | WGPU_BACKEND | Override the wgpu backend (dx12, vulkan, or gl) when a driver misbehaves. |
 | LES_DATA_DIR | Override the desktop data directory. |
 | LES_UI_SNAPSHOT_DIR | UI verification without the shared desktop (src/ui_snapshot.rs): the app polls this folder for a `request` script (`click X Y`, `move`, `scroll`, `key`, `wait N`, `snap NAME`) and writes `NAME.bmp` of its own frame. Works while the window is behind others (not minimized). Unset = inert. |
+| LES_QUERY_BENCH | `1` runs a scripted interaction benchmark: filter toggles, slider drag, scrub, playback and top-mover clicks, driven through the panels' own entry points. It logs storage queries issued and run, settle time per interaction, and direct query timings under `les::bench`, then closes the window. `soak:N` logs query totals after N seconds of ordinary running. Point `LES_DATA_DIR` at a copy of a database. Unset = inert. |
 | LES_ONLINE | Live updates default on; 0, false, or no starts with polling paused. |
 | LES_RETENTION_DAYS | Events retention cap in days, enforced to the UTC day (a lower bound, see DATA_MODEL.md). 0 or unset keeps all retained records. |
 | LES_GDELT_DOC_ENDPOINT / LES_GDELT_EVENTS_URL | Point scheduled GDELT ingest at a local/mock endpoint. They do not configure Media search. |
