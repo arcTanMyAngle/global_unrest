@@ -829,7 +829,7 @@ mod tests {
         assert!(
             report
                 .detail
-                .ends_with("partial: GKG: 503 Service Unavailable"),
+                .ends_with("partial: GKG: http error: 503 Service Unavailable"),
             "{}",
             report.detail
         );
