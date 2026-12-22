@@ -382,23 +382,31 @@ impl MapView {
         }
         if inputs.show_spike_halos && !self.spike_halos.is_empty() {
             // Animate the pulse only while someone can see it: an unfocused,
-            // minimized or occluded window gets still rings and no repaint
-            // request, so the app can go idle. Focus changes repaint on
-            // their own, which restarts the pulse.
-            let (time_secs, focused, hidden) = ui.input(|i| {
+            // minimized, occluded or long-untouched window gets still rings
+            // and no repaint request, and so does a map with every halo off
+            // screen, so the app can go idle. Focus changes and pointer
+            // movement repaint on their own, which restarts the pulse.
+            let (time_secs, focused, hidden, idle_secs) = ui.input(|i| {
                 let vp = i.viewport();
                 let hidden = vp.minimized.unwrap_or(false) || vp.occluded.unwrap_or(false);
-                (i.time, i.focused, hidden)
+                (
+                    i.time,
+                    i.focused,
+                    hidden,
+                    i.pointer.time_since_last_movement(),
+                )
             });
-            let next = renderer::halo_repaint_interval(focused, hidden);
-            self.spike_halos.paint(
+            let next = renderer::halo_repaint_interval(focused, hidden, idle_secs);
+            let drawn = self.spike_halos.paint(
                 &painter,
                 &aff,
                 rect.width(),
                 &self.style,
                 next.map(|_| time_secs),
             );
-            if let Some(after) = next {
+            if drawn > 0
+                && let Some(after) = next
+            {
                 ui.ctx().request_repaint_after(after);
             }
         }
