@@ -6,14 +6,20 @@
 //!
 //! Color encodes [`EventKind`], shape encodes the reporting source — see
 //! [`crate::MarkerGlyph`].
+//!
+//! The mesh holds only the markers inside the painter's clip rect, found
+//! through a lon/lat bucket index built once per marker set, so a pan or zoom
+//! frame rebuilds what is on screen rather than every point. Hover hit tests
+//! use the same index.
 
 use std::sync::Arc;
 
 use core_types::EventKind;
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Painter, Pos2, Shape};
+use egui::{Painter, Pos2, Rect, Shape};
 use geo_utils::Affine;
 
+use crate::marker_grid::MarkerGrid;
 use crate::{MapStyle, MarkerGlyph, MeshCache, affine_key, visible_world_offsets};
 
 #[derive(Debug, Clone)]
@@ -41,11 +47,15 @@ pub struct MarkerInput {
 
 pub struct MarkerLayer {
     points: Vec<MarkerInput>,
+    grid: MarkerGrid,
     cache: MeshCache,
 }
 
 const BASE_HALF_PX: f32 = 2.5;
 const MAX_EXTRA_PX: f32 = 3.0;
+/// Culling margin: the largest glyph half-extent plus a pixel, so a marker
+/// whose centre sits just off the edge still draws its visible part.
+const CULL_MARGIN_PX: f32 = BASE_HALF_PX + MAX_EXTRA_PX + 1.0;
 
 /// Screen half-extent for a marker whose sizing driver (severity, else
 /// weight) is `size_t`. Public so the legend can draw its severity ramp at the
@@ -56,8 +66,10 @@ pub fn marker_half_px(size_t: f32) -> f32 {
 
 impl MarkerLayer {
     pub fn new(points: Vec<MarkerInput>) -> Self {
+        let grid = MarkerGrid::new(points.iter().map(|p| (p.lon, p.lat)));
         Self {
             points,
+            grid,
             cache: MeshCache::default(),
         }
     }
@@ -75,13 +87,25 @@ impl MarkerLayer {
             return;
         }
         let offsets = visible_world_offsets(aff, screen_w);
+        let clip = painter.clip_rect();
         let mut key = affine_key(aff);
         key ^= offsets.len() as u64;
-        let points = &self.points;
+        for v in [clip.min.x, clip.min.y, clip.max.x, clip.max.y] {
+            key = (key ^ u64::from(v.to_bits())).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let (points, grid) = (&self.points, &self.grid);
         let meshes = self.cache.get_or_build(key, || {
             offsets
                 .iter()
-                .map(|&off| build_mesh(points, aff, off, style))
+                .map(|&off| {
+                    let visible = visible_indices(points, grid, aff, off, clip);
+                    build_mesh(
+                        visible.iter().map(|&i| &points[i as usize]),
+                        aff,
+                        off,
+                        style,
+                    )
+                })
                 .collect()
         });
         for mesh in meshes {
@@ -89,9 +113,9 @@ impl MarkerLayer {
         }
     }
 
-    /// Nearest marker within `radius_px` of a screen position, if any.
-    /// Linear scan — fine for the ≤100k point cap, and only runs on
-    /// hover/click, not per vertex per frame.
+    /// Nearest marker within `radius_px` of a screen position, if any; on a
+    /// tie the earlier point wins. Only the index buckets around `pos` are
+    /// searched, so a hover costs the same at 100 points or 100k.
     pub fn hit_test(
         &self,
         aff: &Affine,
@@ -99,26 +123,82 @@ impl MarkerLayer {
         pos: Pos2,
         radius_px: f32,
     ) -> Option<&MarkerInput> {
-        let mut best: Option<(f32, &MarkerInput)> = None;
+        let mut best: Option<(f32, usize)> = None;
+        let r = f64::from(radius_px);
         for offset in visible_world_offsets(aff, screen_w) {
-            for p in &self.points {
+            let (lon, lat) = unproject(aff, pos.x, pos.y, offset);
+            let (rlon, rlat) = (r / aff.a.abs(), r / aff.c.abs());
+            let lon_box = (lon - rlon, lon + rlon);
+            let lat_box = (lat - rlat, lat + rlat);
+            self.grid.for_each_candidate(lon_box, lat_box, |i| {
+                let p = &self.points[i];
                 let (x, y) = aff.apply(p.lon + offset, p.lat);
                 let d2 = (x - pos.x).powi(2) + (y - pos.y).powi(2);
-                if d2 <= radius_px * radius_px && best.is_none_or(|(bd2, _)| d2 < bd2) {
-                    best = Some((d2, p));
+                let better = best.is_none_or(|(bd2, bi)| d2 < bd2 || (d2 == bd2 && i < bi));
+                if d2 <= radius_px * radius_px && better {
+                    best = Some((d2, i));
                 }
-            }
+            });
         }
-        best.map(|(_, p)| p)
+        best.map(|(_, i)| &self.points[i])
     }
+}
+
+/// Lon/lat of a screen position in the world copy shifted by `lon_offset`.
+fn unproject(aff: &Affine, x: f32, y: f32, lon_offset: f64) -> (f64, f64) {
+    (
+        (f64::from(x) - aff.b) / aff.a - lon_offset,
+        (f64::from(y) - aff.d) / aff.c,
+    )
+}
+
+/// Indices, in input order, of the points whose marker can touch `clip` in
+/// the world copy at `lon_offset`. Input order is the paint order, so
+/// culling never changes which overlapping marker is on top.
+fn visible_indices(
+    points: &[MarkerInput],
+    grid: &MarkerGrid,
+    aff: &Affine,
+    lon_offset: f64,
+    clip: Rect,
+) -> Vec<u32> {
+    let m = CULL_MARGIN_PX;
+    let (lon_a, lat_a) = unproject(aff, clip.min.x - m, clip.min.y - m, lon_offset);
+    let (lon_b, lat_b) = unproject(aff, clip.max.x + m, clip.max.y + m, lon_offset);
+    let lon = (lon_a.min(lon_b), lon_a.max(lon_b));
+    let lat = (lat_a.min(lat_b), lat_a.max(lat_b));
+    let inside =
+        |p: &MarkerInput| (lon.0..=lon.1).contains(&p.lon) && (lat.0..=lat.1).contains(&p.lat);
+    // Zoomed out, most buckets are on screen: one in-order pass beats a
+    // bucket walk plus a sort.
+    if MarkerGrid::span(lon, lat) * 2 > MarkerGrid::bucket_count() {
+        return (0..points.len() as u32)
+            .filter(|&i| inside(&points[i as usize]))
+            .collect();
+    }
+    let mut out = Vec::new();
+    grid.for_each_candidate(lon, lat, |i| {
+        if inside(&points[i]) {
+            out.push(i as u32);
+        }
+    });
+    out.sort_unstable();
+    out
 }
 
 /// One convex glyph polygon per point, fan-triangulated from its first corner
 /// and batched into a single mesh.
-fn build_mesh(points: &[MarkerInput], aff: &Affine, lon_offset: f64, style: &MapStyle) -> Mesh {
+fn build_mesh<'a>(
+    points: impl IntoIterator<Item = &'a MarkerInput>,
+    aff: &Affine,
+    lon_offset: f64,
+    style: &MapStyle,
+) -> Mesh {
+    let points = points.into_iter();
     let mut mesh = Mesh::default();
-    mesh.vertices.reserve(points.len() * 4);
-    mesh.indices.reserve(points.len() * 6);
+    let n = points.size_hint().0;
+    mesh.vertices.reserve(n * 4);
+    mesh.indices.reserve(n * 6);
     for p in points {
         let (x, y) = aff.apply(p.lon + lon_offset, p.lat);
         let half = marker_half_px(p.severity.unwrap_or(p.weight));
@@ -305,6 +385,95 @@ mod tests {
             l.hit_test(&aff, 1000.0, Pos2::new(x + 50.0, y), 6.0)
                 .is_none()
         );
+    }
+
+    /// Deterministic scatter over the whole globe, with every glyph.
+    fn scatter(n: usize) -> Vec<MarkerInput> {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n)
+            .map(|i| MarkerInput {
+                lon: next() * 360.0 - 180.0,
+                lat: next() * 170.0 - 85.0,
+                kind: EventKind::Protest,
+                weight: 0.5,
+                severity: None,
+                alpha: 1.0,
+                glyph: MarkerGlyph::ALL[i % MarkerGlyph::ALL.len()],
+                source_index: i,
+            })
+            .collect()
+    }
+
+    /// Zoomed in, the mesh holds exactly the markers that can touch the
+    /// clip rect, in input order; zoomed out it holds them all.
+    #[test]
+    fn culling_keeps_exactly_the_on_screen_markers_in_paint_order() {
+        let points = scatter(5_000);
+        let l = MarkerLayer::new(points.clone());
+        let clip = Rect::from_min_size(Pos2::new(40.0, 30.0), egui::vec2(800.0, 500.0));
+        let mut zoomed = MapViewport::fit_world(800.0, 500.0);
+        zoomed.center_lon = 30.0;
+        zoomed.center_lat = 10.0;
+        zoomed.deg_per_px = 0.05;
+        let mut aff = zoomed.affine();
+        aff.b += 40.0;
+        aff.d += 30.0;
+        let m = CULL_MARGIN_PX;
+        let on_screen: Vec<u32> = points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                let (x, y) = aff.apply(p.lon, p.lat);
+                x >= clip.min.x - m - 0.01
+                    && x <= clip.max.x + m + 0.01
+                    && y >= clip.min.y - m - 0.01
+                    && y <= clip.max.y + m + 0.01
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        let got = visible_indices(&l.points, &l.grid, &aff, 0.0, clip);
+        assert!(
+            !got.is_empty() && got.len() < points.len() / 10,
+            "{}",
+            got.len()
+        );
+        assert_eq!(got, on_screen);
+
+        let world = MapViewport::fit_world(800.0, 500.0).affine();
+        let all = visible_indices(&l.points, &l.grid, &world, 0.0, Rect::EVERYTHING);
+        assert_eq!(all.len(), points.len());
+    }
+
+    /// The bucket-index hit test must agree with a brute-force nearest scan.
+    #[test]
+    fn grid_hit_test_matches_linear_scan() {
+        let points = scatter(20_000);
+        let l = MarkerLayer::new(points.clone());
+        let mut vp = MapViewport::fit_world(1000.0, 500.0);
+        vp.deg_per_px = 0.05;
+        vp.center_lon = 170.0; // near the antimeridian: two world copies
+        let aff = vp.affine();
+        for k in 0..200 {
+            let pos = Pos2::new((k * 37 % 1000) as f32, (k * 53 % 500) as f32);
+            let mut best: Option<(f32, usize)> = None;
+            for offset in visible_world_offsets(&aff, 1000.0) {
+                for (i, p) in points.iter().enumerate() {
+                    let (x, y) = aff.apply(p.lon + offset, p.lat);
+                    let d2 = (x - pos.x).powi(2) + (y - pos.y).powi(2);
+                    if d2 <= 36.0 && best.is_none_or(|(bd2, _)| d2 < bd2) {
+                        best = Some((d2, i));
+                    }
+                }
+            }
+            let got = l.hit_test(&aff, 1000.0, pos, 6.0).map(|p| p.source_index);
+            assert_eq!(got, best.map(|(_, i)| i), "at {pos:?}");
+        }
     }
 
     #[test]
