@@ -8,7 +8,24 @@ project with no published crate API to stabilize against.
 
 ## [Unreleased]
 
+### Added
+
+- **Place search and briefing.** A search box on the map finds countries and
+  cities by name, alternate spelling or ISO code; picking one flies there and
+  opens its briefing. The briefing gives each signal family its own card
+  (count in its own unit, versus that family's usual level at that place,
+  latest report, per-source breakdown), a 28-day four-lane timeline, the
+  regions named, and headlines grouped by family, newest first, each a link
+  to its source labelled with outlet and source.
+
 ### Changed
+
+- **A selection is a real place.** Clicking the map selects that hex and says
+  so ("Area around Paris") instead of labelling it with the country's name;
+  "All of France →" selects the whole country, which also gathers the
+  country-wide records that sit at no single city. Publisher-origin articles
+  are left out of place counts and family baselines, and the briefing says how
+  many it left out.
 
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a

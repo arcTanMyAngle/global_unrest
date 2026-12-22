@@ -107,9 +107,24 @@ synthetic data.
   empty map shows the place name and outlines the region a click would pick.
 - **Click a marker** to open a popover saying what kind of signal it is (event,
   media attention, alert, or chatter), when, who reported it, and which outlets
-  carried it. **Click a region** for a popover with one line per signal
-  family — never a combined total — and the full breakdown in the right panel.
-  Esc closes a popover, then clears the selection.
+  carried it. **Click a region** to select that map hex ("Area around Paris",
+  about 110 km across) with a popover giving one line per signal family —
+  never a combined total — and the full breakdown in the right panel. **All
+  of France →** steps out to the whole country. Esc closes a popover, then
+  clears the selection.
+- **Search a place** in the box at the top left of the map: country and city
+  names, alternate spellings and ISO codes ("France", "Sao Paulo", "NGA").
+  Picking one flies the map there and opens its briefing. A country covers
+  every record tagged with it; a city covers the hex it sits in. Places only:
+  there are no people or accounts to search, and nothing typed leaves the
+  machine.
+- **The briefing** (right panel) has a card per family with its count in its
+  own unit, how that compares with the family's own usual level there, when
+  it was last reported, and which sources reported it; then a 28-day
+  timeline with one lane per family, the regions named, and the headlines
+  grouped by family, newest first. Each headline links to the page its source
+  recorded, labelled with the outlet and the source it came through, and
+  opens in your browser only when clicked.
 - **The left rail** keeps the everyday switches up front: layers, what the
   heatmap measures (with its colour scale), and marker kinds. Each marker kind
   shows its colour, so the switches double as the legend. Grid, labels,
