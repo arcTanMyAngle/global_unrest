@@ -328,6 +328,38 @@ impl CountryIndex {
             .and_then(|s| s.centroid.map(|c| (&s.info, c)))
     }
 
+    /// A country by ISO 3166-1 alpha-3 code or by its Natural Earth name,
+    /// both case-insensitive and trimmed. Exact matches only: fuzzy and
+    /// alias matching belong to the caller's search, which can show the user
+    /// what it matched.
+    pub fn find(&self, name_or_iso3: &str) -> Option<&CountryInfo> {
+        let q = name_or_iso3.trim();
+        if q.is_empty() {
+            return None;
+        }
+        self.shapes
+            .iter()
+            .find(|s| s.info.iso_a3.eq_ignore_ascii_case(q))
+            .or_else(|| {
+                self.shapes
+                    .iter()
+                    .find(|s| s.info.name.to_lowercase() == q.to_lowercase())
+            })
+            .map(|s| &s.info)
+    }
+
+    /// Where to point the map for a country: Natural Earth's label anchor on
+    /// the main landmass (the area centroid of France, with French Guiana in
+    /// its geometry, falls in the Atlantic), plus the bounding-box width in
+    /// degrees of longitude for choosing a zoom. `None` for an unknown code.
+    pub fn view_for_iso_a3(&self, code: &str) -> Option<((f64, f64), f64)> {
+        let code = code.trim();
+        self.shapes
+            .iter()
+            .find(|s| s.info.iso_a3.eq_ignore_ascii_case(code))
+            .and_then(|s| s.label_point.map(|p| (p, s.bbox.width())))
+    }
+
     /// Every country that has a usable centroid, as (info, (lon, lat)).
     ///
     /// Countries whose geometry yielded no centroid are skipped — callers
@@ -488,6 +520,28 @@ impl CityIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countries_are_found_by_code_or_name() {
+        let idx = CountryIndex::from_geojson_str(include_str!(
+            "../../../assets/natural_earth/ne_110m_admin_0_countries.geojson"
+        ))
+        .unwrap();
+        assert_eq!(idx.find("fra").map(|c| c.name.as_str()), Some("France"));
+        assert_eq!(
+            idx.find(" nigeria ").map(|c| c.iso_a3.as_str()),
+            Some("NGA")
+        );
+        assert!(idx.find("").is_none());
+        assert!(idx.find("Atlantis").is_none());
+        let ((lon, lat), width) = idx.view_for_iso_a3("FRA").unwrap();
+        // On metropolitan France, not out at sea.
+        assert!(
+            (-5.0..10.0).contains(&lon) && (41.0..52.0).contains(&lat),
+            "{lon},{lat}"
+        );
+        assert!(width > 0.0);
+    }
 
     #[test]
     fn h3_cell_assignment_is_stable_and_res_correct() {

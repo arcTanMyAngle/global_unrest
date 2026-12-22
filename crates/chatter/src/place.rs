@@ -320,6 +320,10 @@ const SCRIPT_CITY_TOKENS: &[(&str, &str)] = &[
 pub struct PlaceMatcher {
     places: Vec<Place>,
     by_token: HashMap<Vec<String>, usize>,
+    /// Every spelling inserted, as space-joined tokens, for [`Self::search`].
+    /// Unlike `by_token` it keeps [`AMBIGUOUS_TOKENS`]: a person typing
+    /// "Chad" into a place search box means the country.
+    names: Vec<(String, usize)>,
     scripts: crate::script::ScriptMatcher,
     max_words: usize,
 }
@@ -336,6 +340,7 @@ impl PlaceMatcher {
         let mut by_token: HashMap<Vec<String>, usize> = HashMap::new();
         let mut scripts = crate::script::ScriptMatcher::new();
         let mut max_words = 1usize;
+        let mut names: Vec<(String, usize)> = Vec::new();
 
         // `is_country` decides collisions without re-reading `places`, so the
         // closure never needs to borrow the vector it is filling.
@@ -344,6 +349,7 @@ impl PlaceMatcher {
             if words.is_empty() {
                 return;
             }
+            names.push((words.join(" "), idx));
             max_words = max_words.max(words.len());
             match by_token.entry(words) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -392,6 +398,8 @@ impl PlaceMatcher {
                 precision: LocationPrecision::Country,
             });
             insert(&info.name, idx, true);
+            // The code itself, so "FRA" or "nga" finds the country.
+            insert(&info.iso_a3, idx, true);
             for (alias, iso_a3) in COUNTRY_ALIASES.iter().chain(COUNTRY_ADJECTIVES) {
                 if *iso_a3 == info.iso_a3 {
                     insert(alias, idx, true);
@@ -411,9 +419,56 @@ impl PlaceMatcher {
         Self {
             places,
             by_token,
+            names,
             scripts,
             max_words,
         }
+    }
+
+    /// Places whose name, alternate name or alias matches what someone typed
+    /// into a place search box, best first, at most `limit`.
+    ///
+    /// An exact name beats a name that starts with the query, which beats a
+    /// name with a later word that does; at equal rank countries come before
+    /// cities and shorter names before longer ones. Places only — there is
+    /// no person, handle or account in this table to find.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&Place> {
+        let q = crate::tokenize(query).join(" ");
+        if q.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut best: HashMap<usize, (u8, usize)> = HashMap::new();
+        for (name, idx) in &self.names {
+            let rank = if *name == q {
+                0
+            } else if name.starts_with(&q) {
+                1
+            } else if name.contains(&format!(" {q}")) {
+                2
+            } else {
+                continue;
+            };
+            let entry = best.entry(*idx).or_insert((rank, name.len()));
+            if (rank, name.len()) < *entry {
+                *entry = (rank, name.len());
+            }
+        }
+        let mut hits: Vec<(u8, bool, usize, usize)> = best
+            .into_iter()
+            .map(|(idx, (rank, len))| {
+                let is_city = self.places[idx].precision != LocationPrecision::Country;
+                (rank, is_city, len, idx)
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            (a.0, a.1, a.2)
+                .cmp(&(b.0, b.1, b.2))
+                .then_with(|| self.places[a.3].name.cmp(&self.places[b.3].name))
+        });
+        hits.into_iter()
+            .take(limit)
+            .map(|(_, _, _, idx)| &self.places[idx])
+            .collect()
     }
 
     /// Countries only: Natural Earth names plus [`COUNTRY_ALIASES`], with no
@@ -456,6 +511,7 @@ impl PlaceMatcher {
         Self {
             places,
             by_token,
+            names: Vec::new(),
             scripts: crate::script::ScriptMatcher::new(),
             max_words,
         }
@@ -520,6 +576,25 @@ impl PlaceMatcher {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_finds_places_by_name_alias_prefix_and_code() {
+        let countries = geo_utils::CountryIndex::from_geojson_str(crate::NE_COUNTRIES).unwrap();
+        let cities = geo_utils::CityIndex::from_geojson_str(crate::NE_PLACES).unwrap();
+        let m = super::PlaceMatcher::from_indexes(&countries, &cities);
+        let first = |q: &str| m.search(q, 5).first().map(|p| p.name.clone());
+        assert_eq!(first("France").as_deref(), Some("France"));
+        assert_eq!(first("lagos").as_deref(), Some("Lagos"));
+        assert_eq!(first("FRA").as_deref(), Some("France"));
+        // Ambiguous in prose, not in a search box.
+        assert_eq!(first("Chad").as_deref(), Some("Chad"));
+        // An alternate spelling, and a prefix.
+        assert_eq!(first("Sao Paulo").as_deref(), Some("São Paulo"));
+        assert!(m.search("Nig", 10).iter().any(|p| p.country_iso == "NGA"));
+        assert!(m.search("", 5).is_empty());
+        assert!(m.search("zzzz", 5).is_empty());
+        assert_eq!(m.search("a", 3).len(), 3);
+    }
+
     #[test]
     fn countries_only_skips_demonyms_and_consumes_long_names() {
         let countries = geo_utils::CountryIndex::from_geojson_str(crate::NE_COUNTRIES).unwrap();
