@@ -126,6 +126,9 @@ pub struct MapView {
     /// one-shot ripple that confirms a click landed.
     last_selected: Option<u64>,
     selected_at: f64,
+    /// Set by the app while an auto-following window sits on old data
+    /// because nothing newer is stored; drawn as a plain label over the map.
+    pub stale_notice: Option<String>,
 }
 
 /// Marker hit radius in points: a 24 pt target (WCAG 2.2 minimum) even
@@ -189,6 +192,7 @@ impl MapView {
             labels: Vec::new(),
             last_rect: Rect::NOTHING,
             last_selected: None,
+            stale_notice: None,
             selected_at: f64::NEG_INFINITY,
         }
     }
@@ -382,23 +386,31 @@ impl MapView {
         }
         if inputs.show_spike_halos && !self.spike_halos.is_empty() {
             // Animate the pulse only while someone can see it: an unfocused,
-            // minimized or occluded window gets still rings and no repaint
-            // request, so the app can go idle. Focus changes repaint on
-            // their own, which restarts the pulse.
-            let (time_secs, focused, hidden) = ui.input(|i| {
+            // minimized, occluded or long-untouched window gets still rings
+            // and no repaint request, and so does a map with every halo off
+            // screen, so the app can go idle. Focus changes and pointer
+            // movement repaint on their own, which restarts the pulse.
+            let (time_secs, focused, hidden, idle_secs) = ui.input(|i| {
                 let vp = i.viewport();
                 let hidden = vp.minimized.unwrap_or(false) || vp.occluded.unwrap_or(false);
-                (i.time, i.focused, hidden)
+                (
+                    i.time,
+                    i.focused,
+                    hidden,
+                    i.pointer.time_since_last_movement(),
+                )
             });
-            let next = renderer::halo_repaint_interval(focused, hidden);
-            self.spike_halos.paint(
+            let next = renderer::halo_repaint_interval(focused, hidden, idle_secs);
+            let drawn = self.spike_halos.paint(
                 &painter,
                 &aff,
                 rect.width(),
                 &self.style,
                 next.map(|_| time_secs),
             );
-            if let Some(after) = next {
+            if drawn > 0
+                && let Some(after) = next
+            {
                 ui.ctx().request_repaint_after(after);
             }
         }
@@ -421,6 +433,21 @@ impl MapView {
                 cell,
                 Stroke::new(2.0, Color32::from_rgb(240, 240, 250)),
             );
+        }
+
+        // Stale-data notice: centred under the map's top-left controls
+        // ("World view"), wrapped to the map so a narrow window keeps it whole.
+        if let Some(text) = &self.stale_notice {
+            let galley = painter.layout(
+                text.clone(),
+                FontId::proportional(13.0),
+                Color32::from_rgb(244, 226, 170),
+                (rect.width() - 48.0).max(120.0),
+            );
+            let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.top() + 48.0);
+            let bg = Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(10.0, 5.0));
+            painter.rect_filled(bg, 6.0, Color32::from_black_alpha(200));
+            painter.galley(pos, galley, Color32::WHITE);
         }
 
         // One-shot ripple when the selection changes: it confirms the click

@@ -221,6 +221,38 @@ impl Cmd {
     }
 }
 
+/// DuckDB memory cap applied to every opened store unless
+/// `LES_DB_MEMORY_LIMIT_MB` overrides it. DuckDB's own default is 80% of RAM
+/// (about 25 GB on a 32 GB machine), which lets one wide scan balloon the
+/// desktop's private bytes; past the cap DuckDB spills to `<db>.tmp` or fails
+/// the one query rather than the whole process.
+pub(crate) const DEFAULT_MEMORY_LIMIT_MB: u64 = 768;
+
+/// DuckDB worker threads. Its default is one per logical core (22 on the
+/// reference laptop); queries here are small and serial behind the actor, so
+/// more threads only add stacks and contention with the UI and ingest.
+pub(crate) const DB_THREADS: u32 = 4;
+
+/// Reads `LES_DB_MEMORY_LIMIT_MB`: a whole number of megabytes, at least 64.
+/// Anything else (unset, empty, garbage, too small) keeps the default, so a
+/// typo can never lift the cap or starve the store.
+pub(crate) fn memory_limit_mb(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|mb| *mb >= 64)
+        .unwrap_or(DEFAULT_MEMORY_LIMIT_MB)
+}
+
+fn apply_resource_limits(conn: &Connection) -> Result<(), StorageError> {
+    let raw = std::env::var("LES_DB_MEMORY_LIMIT_MB").ok();
+    let mb = memory_limit_mb(raw.as_deref());
+    // Both values are integers produced here, never caller text.
+    conn.execute_batch(&format!(
+        "SET memory_limit = '{mb}MB'; SET threads = {DB_THREADS};"
+    ))?;
+    tracing::info!(memory_limit_mb = mb, threads = DB_THREADS, "duckdb limits");
+    Ok(())
+}
+
 impl StorageHandle {
     /// Open (or create) the DuckDB database, run pending migrations, and
     /// start the actor thread. `notifier` fires after every reply is sent —
@@ -239,6 +271,7 @@ impl StorageHandle {
             }
             None => Connection::open_in_memory()?,
         };
+        apply_resource_limits(&conn)?;
         migrate(&conn)?;
         rebuild_if_marked(&conn)?;
         prune_stale_digests(&conn)?;
@@ -808,6 +841,34 @@ mod tests {
     use super::*;
     use crate::test_support::*;
     use core_types::{LocationRole, SignalFamily};
+
+    #[test]
+    fn memory_limit_env_parses_whole_megabytes_only() {
+        assert_eq!(memory_limit_mb(None), DEFAULT_MEMORY_LIMIT_MB);
+        assert_eq!(memory_limit_mb(Some("")), DEFAULT_MEMORY_LIMIT_MB);
+        assert_eq!(memory_limit_mb(Some(" 1024 ")), 1024);
+        assert_eq!(memory_limit_mb(Some("1GB")), DEFAULT_MEMORY_LIMIT_MB);
+        assert_eq!(memory_limit_mb(Some("-5")), DEFAULT_MEMORY_LIMIT_MB);
+        // Below the floor would starve the store; keep the default instead.
+        assert_eq!(memory_limit_mb(Some("8")), DEFAULT_MEMORY_LIMIT_MB);
+        assert_eq!(memory_limit_mb(Some("64")), 64);
+    }
+
+    #[test]
+    fn opened_connection_carries_the_limits() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_resource_limits(&conn).unwrap();
+        let threads: i64 = conn
+            .query_row("SELECT current_setting('threads')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(threads, i64::from(DB_THREADS));
+        // DuckDB reports the cap in its own units (768MB reads back as
+        // "732.4 MiB"); it only has to be far below the 80%-of-RAM default.
+        let limit: String = conn
+            .query_row("SELECT current_setting('memory_limit')", [], |r| r.get(0))
+            .unwrap();
+        assert!(limit.contains("MiB") || limit.contains("MB"), "{limit}");
+    }
 
     /// An in-memory store whose actor parks inside the notifier after its
     /// first command until `gate` is sent to, so a test can queue commands

@@ -14,6 +14,7 @@ pub mod glyph;
 pub mod graticule;
 pub mod halo;
 pub mod heatmap;
+mod marker_grid;
 pub mod markers;
 pub mod tiles;
 
