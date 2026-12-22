@@ -494,18 +494,12 @@ fn score_event(row: ScoreRow) -> Result<analytics::ScoreEvent, StorageError> {
 /// `LIKE` on each theme's own JSON encoding is a cheap superset pre-filter
 /// pushed into DuckDB; the exact membership test runs after parsing. A
 /// recompute therefore parses only candidate rows, not the whole table.
-pub(crate) fn read_theme_score_events(
-    conn: &Connection,
-    themes: &[String],
-) -> Result<Vec<analytics::ScoreEvent>, StorageError> {
-    #[cfg(test)]
-    THEME_RESCORES.with(|n| n.set(n.get() + 1));
-    if themes.is_empty() {
-        return Ok(Vec::new());
-    }
+/// A SQL pre-filter for rows whose `themes` JSON mentions any of `themes`:
+/// `(clause, LIKE patterns)`, one `?` per pattern. It can over-match (a
+/// theme quoted inside another), so callers still check the decoded list.
+pub(crate) fn theme_like_filter(themes: &[String]) -> (String, Vec<String>) {
     let clause = vec!["themes LIKE ? ESCAPE '\\'"; themes.len()].join(" OR ");
-    let sql = format!("SELECT {SCORE_EVENT_COLS} FROM events WHERE {clause}");
-    let patterns: Vec<String> = themes
+    let patterns = themes
         .iter()
         .map(|t| {
             let json = serde_json::to_string(t).unwrap_or_default();
@@ -521,6 +515,20 @@ pub(crate) fn read_theme_score_events(
             pat
         })
         .collect();
+    (clause, patterns)
+}
+
+pub(crate) fn read_theme_score_events(
+    conn: &Connection,
+    themes: &[String],
+) -> Result<Vec<analytics::ScoreEvent>, StorageError> {
+    #[cfg(test)]
+    THEME_RESCORES.with(|n| n.set(n.get() + 1));
+    if themes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (clause, patterns) = theme_like_filter(themes);
+    let sql = format!("SELECT {SCORE_EVENT_COLS} FROM events WHERE {clause}");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(duckdb::params_from_iter(patterns.iter()), score_row)?;
     let mut out = Vec::new();
