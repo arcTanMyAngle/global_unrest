@@ -64,11 +64,6 @@ Post-1.0 work on `main` is listed under Unreleased in CHANGELOG.md.
 
 ## After 1.0 (optional)
 
-**Feature freeze (from 2026-12-22):** no new sources or pages until the
-post-1.0 cleanup has landed on GitHub. Cleanup means the file splits, the
-docs trim, the dependency bump and the `size` gate, now on local `main`.
-Fixes and the items below that only harden existing work are fine.
-
 None of this is required to call the project finished. Each item is
 independently shippable.
 
