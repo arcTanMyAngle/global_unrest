@@ -10,7 +10,7 @@ use core_types::{
 use duckdb::{Connection, params};
 
 use crate::actor::{u64_from_db, u64_to_db};
-use crate::briefing::{NOT_PUBLISHER_ORIGIN, PlaceScope};
+use crate::briefing::{COUNTED_KEY, NOT_PUBLISHER_ORIGIN, PlaceScope};
 use crate::ingest::read_theme_score_events;
 use crate::types::{
     AlertCell, BaselineDbRow, CoverageWindow, EpochWindow, EventPoint, HeadlineRow, IngestLogRow,
@@ -488,8 +488,15 @@ pub(crate) fn do_region_detail(
     // Exact totals first, so a busy country is not undercounted by the scan
     // cap below. Per family, in that family's own unit, never summed across.
     let mut stmt = conn.prepare(&format!(
-        "SELECT family, kind, COUNT(*), SUM(volume_count) FROM events
-         WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+        // Kind counts stay row counts; articles count each article once.
+        "SELECT family, kind, CAST(SUM(n) AS BIGINT), CAST(SUM(v) AS BIGINT)
+         FROM (
+             SELECT family, kind, {COUNTED_KEY} AS k, COUNT(*) AS n,
+                    MAX(volume_count) AS v
+             FROM events
+             WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+             GROUP BY family, kind, k
+         )
          GROUP BY family, kind
          ORDER BY kind"
     ))?;

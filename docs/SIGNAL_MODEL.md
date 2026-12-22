@@ -121,6 +121,19 @@ out instead. A map that shades the publisher's country and
 calls it attention for that place is wrong, and labelling it honestly is
 cheaper than leaving it wrong while a spike runs.
 
+**Articles versus place mentions.** GKG writes one media-attention row per
+place an article names, so an article naming three French cities is three
+rows, and one naming two places inside a hex is two rows in that hex. A place
+briefing and drill-down therefore count articles as distinct article links
+(the GKG document URL; a row with no link counts once by its `id`), at every
+scope, hex and country alike. The family baseline is kept in rows, so the
+"usual level" comparison for media attention is in **place mentions**, and the
+desktop says so ("2 articles · 55 place mentions"; "busier than usual (37
+place mentions here; …)"). Observed and expected are both rows, so the
+comparison is like with like. Recorded events keep their own unit: a GDELT
+event row is one event even when several share an article, and no event row
+spans more than one cell.
+
 The M9 A2 spike has since chosen what replaces it: **GKG 2.1
 `V2ENHANCEDLOCATIONS`**, entering as `MediaAttention` with
 `LocationRole::MentionedPlace`. Two constraints from that finding bind this

@@ -22,6 +22,13 @@ use crate::types::{EpochWindow, StorageError};
 /// outlet is, not where its story is.
 pub(crate) const NOT_PUBLISHER_ORIGIN: &str = "location_role <> 'publisher_origin'";
 
+/// What one counted thing is. GDELT GKG writes one media-attention row per
+/// place an article names, so several rows, even in one hex, can be the same
+/// article: those group by the article's link (`urls`, its document URL).
+/// Every other row is its own record and groups by `id`.
+pub(crate) const COUNTED_KEY: &str = "CASE WHEN family = 'media_attention' AND urls <> '[]' \
+     THEN urls ELSE CAST(id AS VARCHAR) END";
+
 /// The families a place briefing reports, in display order. `Measurement` is
 /// declared but has no source, so it has no row (docs/SIGNAL_MODEL.md).
 pub const BRIEFING_FAMILIES: [SignalFamily; 4] = [
@@ -218,11 +225,17 @@ pub(crate) fn do_place_briefing(
         .collect();
 
     let mut stmt = conn.prepare(&format!(
-        "SELECT family, source, COUNT(*), SUM(volume_count), MAX(ts_epoch_s)
-         FROM events
-         WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+        // Rows stay rows (`records`); volume counts each article once.
+        "SELECT family, source, CAST(SUM(n) AS BIGINT), CAST(SUM(v) AS BIGINT), MAX(latest)
+         FROM (
+             SELECT family, source, {COUNTED_KEY} AS k, COUNT(*) AS n,
+                    MAX(volume_count) AS v, MAX(ts_epoch_s) AS latest
+             FROM events
+             WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+             GROUP BY family, source, k
+         )
          GROUP BY family, source
-         ORDER BY COUNT(*) DESC, source"
+         ORDER BY SUM(n) DESC, source"
     ))?;
     let rows = stmt.query_map(params![scope.param(), window.0, window.1], |r| {
         Ok((
@@ -715,29 +728,76 @@ mod tests {
     }
 
     #[test]
-    fn country_drilldown_lists_an_article_once_across_its_cells() {
+    fn an_article_in_three_cells_counts_once_at_every_scope() {
+        const MARSEILLE: u64 = 402;
         let store = open_mem();
-        // One article that names two French cities: one row per cell.
-        let mut paris = at(
-            1,
-            EventKind::NewsAttention,
-            SourceId::Gdelt,
-            PARIS,
-            "FRA",
-            0,
-        );
-        paris.urls = vec!["https://news.example/one".into()];
-        let mut lyon = at(2, EventKind::NewsAttention, SourceId::Gdelt, LYON, "FRA", 0);
-        lyon.urls = vec!["https://news.example/one".into()];
-        store.ingest(vec![paris, lyon], vec![]).wait().unwrap();
+        // One GKG article naming three French places, one row per place;
+        // it names Paris twice (two places inside one hex).
+        let row = |seq, cell| {
+            let mut e = at(
+                seq,
+                EventKind::NewsAttention,
+                SourceId::Gdelt,
+                cell,
+                "FRA",
+                0,
+            );
+            e.urls = vec!["https://news.example/one".into()];
+            e.volume_count = 1;
+            e
+        };
+        let rows = vec![
+            row(1, PARIS),
+            row(2, LYON),
+            row(3, MARSEILLE),
+            row(4, PARIS),
+        ];
+        store.ingest(rows, vec![]).wait().unwrap();
         let window = (day0(), day0() + 86_400);
 
-        let d = store
-            .region_detail(PlaceScope::Country("FRA".into()), window)
+        let country = PlaceScope::Country("FRA".into());
+        let b = store
+            .place_briefing(country.clone(), window)
             .wait()
             .unwrap();
-        assert_eq!(d.headlines.len(), 1);
-        assert_eq!(d.rows_scanned, 2, "both rows still count");
+        let attention = b.family(SignalFamily::MediaAttention).unwrap();
+        assert_eq!(attention.volume, 1, "one article");
+        assert_eq!(attention.records, 4, "four place mentions");
+        assert_eq!(attention.sources[0].volume, 1);
+        let d = store.region_detail(country, window).wait().unwrap();
+        assert_eq!(d.total_articles, 1);
+        assert_eq!(d.headlines.len(), 1, "listed once");
+        assert_eq!(d.rows_scanned, 4);
+
+        for cell in [PARIS, LYON, MARSEILLE] {
+            let b = store.place_briefing(cell.into(), window).wait().unwrap();
+            let attention = b.family(SignalFamily::MediaAttention).unwrap();
+            assert_eq!(attention.volume, 1, "cell {cell}");
+            let d = store.region_detail(cell, window).wait().unwrap();
+            assert_eq!(d.total_articles, 1, "cell {cell}");
+            assert_eq!(d.headlines.len(), 1, "cell {cell}");
+        }
+    }
+
+    #[test]
+    fn distinct_records_keep_their_own_unit() {
+        let store = open_mem();
+        // Two GDELT events read from one article are two events.
+        let event = |seq| {
+            let mut e = at(seq, EventKind::Protest, SourceId::Gdelt, PARIS, "FRA", 0);
+            e.urls = vec!["https://news.example/two-events".into()];
+            e
+        };
+        store
+            .ingest(vec![event(1), event(2)], vec![])
+            .wait()
+            .unwrap();
+        let window = (day0(), day0() + 86_400);
+        let b = store
+            .place_briefing(PlaceScope::Country("FRA".into()), window)
+            .wait()
+            .unwrap();
+        assert_eq!(b.family(SignalFamily::RecordedEvent).unwrap().records, 2);
     }
 
     #[test]

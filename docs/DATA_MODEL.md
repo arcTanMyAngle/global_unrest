@@ -560,8 +560,10 @@ country scope can never match the records that have no country.
 
 - `place_briefing(place, window)` returns the four briefed families
   (`MediaAttention`, `RecordedEvent`, `OfficialAlert`, `Chatter`, in that
-  order, even when empty). Each has exact `records` and `volume` in its own
-  unit, its latest timestamp, a per-source breakdown, and a `FamilySpike`.
+  order, even when empty). Each has exact `records` (rows) and `volume` in
+  its own unit, media attention's being distinct articles (`COUNTED_KEY`:
+  the `urls` link, else `id`), not rows, since GKG writes a row per place an
+  article names; its latest timestamp, a per-source breakdown, and a `FamilySpike`.
   The spike is `observed` (that family's `family_buckets` over the place's
   hexes in the window) against `expected` (the sum of the same hexes'
   `family_baselines` medians, one per window bucket by time of day), with
@@ -571,8 +573,8 @@ country scope can never match the records that have no country.
 - `family_history(place, until)` is the same family tables over the trailing
   28 days: one row per (6-h bucket, family).
 - `region_detail` and `region_events` take a `PlaceScope` too (a bare `u64`
-  converts to a cell). Detail counts per kind, articles and chatter posts are
-  exact; headlines, themes, outlets and links come from the newest 5,000 rows
+  converts to a cell). Detail counts per kind (rows), articles (distinct, as
+  above) and chatter posts are exact; headlines, themes, outlets and links come from the newest 5,000 rows
   (`rows_scanned`, `truncated`), ordered by time rather than volume, at most
   15 headlines per family, each article once per family (by its first URL,
   else its headline: GKG writes one row per cell an article names).

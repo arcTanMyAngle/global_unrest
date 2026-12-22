@@ -57,25 +57,35 @@ pub(super) fn source_name(source: SourceId) -> &'static str {
 /// A family's count in its own unit: "12 articles in 3 records".
 pub(super) fn count_text(brief: &FamilyBrief) -> String {
     let unit = brief.family.volume_unit();
+    let rows = record_noun(brief.family, brief.records);
     match brief.family {
-        SignalFamily::MediaAttention | SignalFamily::Chatter if brief.records > 0 => format!(
-            "{} {} in {} {}",
+        SignalFamily::MediaAttention if brief.records > 0 => format!(
+            "{} {} · {} {rows}",
             brief.volume,
             unit.label(brief.volume),
-            brief.records,
-            if brief.family == SignalFamily::Chatter {
-                if brief.records == 1 {
-                    "window"
-                } else {
-                    "windows"
-                }
-            } else if brief.records == 1 {
-                "record"
-            } else {
-                "records"
-            }
+            brief.records
+        ),
+        SignalFamily::Chatter if brief.records > 0 => format!(
+            "{} {} in {} {rows}",
+            brief.volume,
+            unit.label(brief.volume),
+            brief.records
         ),
         _ => format!("{} {}", brief.records, unit.label(brief.records)),
+    }
+}
+
+/// What one stored row is in a family. A media-attention row is one place an
+/// article names (an article naming three cities is three rows), so those
+/// rows, and the baseline built from them, are place mentions, not articles.
+pub(super) fn record_noun(family: SignalFamily, n: u64) -> &'static str {
+    match (family, n == 1) {
+        (SignalFamily::MediaAttention, true) => "place mention",
+        (SignalFamily::MediaAttention, false) => "place mentions",
+        (SignalFamily::Chatter, true) => "window",
+        (SignalFamily::Chatter, false) => "windows",
+        (_, true) => "record",
+        (_, false) => "records",
     }
 }
 
@@ -93,7 +103,17 @@ pub(super) fn readable_admin1(name: &str) -> bool {
 
 /// How this window compares with the family's own usual level here, and a
 /// colour when it is worth drawing the eye.
-pub(super) fn spike_text(spike: Option<&FamilySpike>) -> (String, Option<Color32>) {
+pub(super) fn spike_text(
+    spike: Option<&FamilySpike>,
+    family: SignalFamily,
+) -> (String, Option<Color32>) {
+    // The baseline counts rows, so the comparison is in rows too: for media
+    // attention that is place mentions, said out loud rather than "articles".
+    let level = if family == SignalFamily::MediaAttention {
+        "level of place mentions"
+    } else {
+        "level"
+    };
     let Some(spike) = spike else {
         return ("nothing on record here to compare with".into(), None);
     };
@@ -114,14 +134,18 @@ pub(super) fn spike_text(spike: Option<&FamilySpike>) -> (String, Option<Color32
         return if spike.observed >= 3 {
             (
                 format!(
-                    "busier than usual ({} here; usually under 1 in a window this long)",
-                    spike.observed
+                    "busier than usual ({} {} here; usually under 1 in a window this long)",
+                    spike.observed,
+                    record_noun(family, spike.observed)
                 ),
                 Some(WARN),
             )
         } else {
             (
-                "usually quiet here; too few records to call unusual".into(),
+                format!(
+                    "usually quiet here; too few {} to call unusual",
+                    record_noun(family, 2)
+                ),
                 None,
             )
         };
@@ -129,13 +153,13 @@ pub(super) fn spike_text(spike: Option<&FamilySpike>) -> (String, Option<Color32
     let r = spike.ratio();
     if r >= 1.5 {
         (
-            format!("{r:.1}× its usual level (usual ≈ {:.1})", spike.expected),
+            format!("{r:.1}× its usual {level} (usual ≈ {:.1})", spike.expected),
             Some(WARN),
         )
     } else if r <= 0.67 {
         (
             format!(
-                "below its usual level ({r:.1}×, usual ≈ {:.1})",
+                "below its usual {level} ({r:.1}×, usual ≈ {:.1})",
                 spike.expected
             ),
             None,
@@ -169,7 +193,7 @@ impl App {
                     return;
                 }
                 ui.label(format!("{}: {}", brief.family.label(), count_text(brief)));
-                let (text, tint) = spike_text(brief.spike.as_ref());
+                let (text, tint) = spike_text(brief.spike.as_ref(), brief.family);
                 if brief.spike.is_some_and(|s| !s.is_cold_start()) {
                     let t = RichText::new(text).small();
                     ui.label(match tint {
@@ -223,7 +247,7 @@ impl App {
                         );
                         return;
                     }
-                    let (text, tint) = spike_text(brief.spike.as_ref());
+                    let (text, tint) = spike_text(brief.spike.as_ref(), brief.family);
                     let mut line = text;
                     if let Some(latest) = brief.latest_epoch_s {
                         line.push_str(&format!(" · latest {}", fmt_relative(latest, now)));
@@ -235,7 +259,9 @@ impl App {
                     })
                     .on_hover_text(
                         "Compared with this family's own trailing 28-day median for the \
-                         same hexes and times of day — never with another family's.",
+                         same hexes and times of day — never with another family's. \
+                         Media attention is compared in place mentions (one per place an \
+                         article names), the unit its baseline is kept in.",
                     );
                     for s in &brief.sources {
                         ui.horizontal(|ui| {
@@ -245,7 +271,7 @@ impl App {
                                 RichText::new(format!(
                                     "{} {} · {}",
                                     s.records,
-                                    if s.records == 1 { "record" } else { "records" },
+                                    record_noun(brief.family, s.records),
                                     fmt_relative(s.latest_epoch_s, now)
                                 ))
                                 .small()
@@ -395,31 +421,43 @@ mod tests {
 
     #[test]
     fn spike_wording_never_claims_an_anomaly_without_history() {
-        assert!(spike_text(None).0.contains("nothing on record"));
-        let (cold, tint) = spike_text(Some(&spike(40, 1.0, 3)));
+        assert!(
+            spike_text(None, SignalFamily::RecordedEvent)
+                .0
+                .contains("nothing on record")
+        );
+        let (cold, tint) = spike_text(Some(&spike(40, 1.0, 3)), SignalFamily::RecordedEvent);
         assert!(cold.contains("still being learned (3 of 7 days)"), "{cold}");
         assert!(tint.is_none());
-        let (high, tint) = spike_text(Some(&spike(6, 1.0, 10)));
+        let (high, tint) = spike_text(Some(&spike(6, 1.0, 10)), SignalFamily::RecordedEvent);
         assert!(high.starts_with("4.3× its usual level"), "{high}");
         assert_eq!(tint, Some(WARN));
         assert!(
-            spike_text(Some(&spike(3, 3.0, 10)))
+            spike_text(Some(&spike(3, 3.0, 10)), SignalFamily::RecordedEvent)
                 .0
                 .starts_with("about its usual")
         );
         assert!(
-            spike_text(Some(&spike(0, 4.0, 10)))
+            spike_text(Some(&spike(0, 4.0, 10)), SignalFamily::RecordedEvent)
                 .0
                 .starts_with("below its usual")
         );
         // Against a zero median: no multiplier, ever.
-        let (one, tint) = spike_text(Some(&spike(1, 0.0, 10)));
+        let (one, tint) = spike_text(Some(&spike(1, 0.0, 10)), SignalFamily::RecordedEvent);
         assert!(one.starts_with("usually quiet here"), "{one}");
         assert!(tint.is_none());
-        let (busy, tint) = spike_text(Some(&spike(38, 0.0, 10)));
-        assert!(busy.starts_with("busier than usual (38 here"), "{busy}");
+        let (busy, tint) = spike_text(Some(&spike(38, 0.0, 10)), SignalFamily::RecordedEvent);
+        assert!(
+            busy.starts_with("busier than usual (38 records here"),
+            "{busy}"
+        );
         assert!(!busy.contains('×'));
         assert_eq!(tint, Some(WARN));
+        // Media attention says its unit: rows are place mentions.
+        let (attn, _) = spike_text(Some(&spike(6, 1.0, 10)), SignalFamily::MediaAttention);
+        assert!(attn.contains("level of place mentions"), "{attn}");
+        let (quiet, _) = spike_text(Some(&spike(1, 0.0, 10)), SignalFamily::MediaAttention);
+        assert!(quiet.contains("too few place mentions"), "{quiet}");
     }
 
     #[test]
@@ -443,8 +481,8 @@ mod tests {
             spike: None,
         };
         assert_eq!(
-            count_text(&brief(SignalFamily::MediaAttention, 3, 12)),
-            "12 articles in 3 records"
+            count_text(&brief(SignalFamily::MediaAttention, 3, 2)),
+            "2 articles · 3 place mentions"
         );
         assert_eq!(
             count_text(&brief(SignalFamily::RecordedEvent, 1, 1)),

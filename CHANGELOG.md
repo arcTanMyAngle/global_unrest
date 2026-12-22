@@ -55,7 +55,9 @@ project with no published crate API to stabilize against.
   "All of France →" selects the whole country, which also gathers the
   country-wide records that sit at no single city. Publisher-origin articles
   are left out of place counts and family baselines, and the briefing says how
-  many it left out.
+  many it left out. An article that names several places counts once: the
+  briefing reads "2 articles · 55 place mentions", and compares media
+  attention with its usual level in place mentions.
 
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a
