@@ -25,6 +25,9 @@ project with no published crate API to stabilize against.
   DOC, which only knew each article's publisher country. Bluesky's
   word-matched firehose counts were the weakest chatter signal. Both remain
   available as `gdelt-doc-live` and `bluesky-live` build features.
+- **GDELT data arrives sooner after launch.** The Events and GKG downloads
+  run side by side and share one read of GDELT's update pointer, instead of
+  waiting on each other and on DOC.
 
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a

@@ -465,16 +465,18 @@ struct LegOutput {
 /// One GDELT cycle, as a [`CycleReport`] whose success cadence is the wait
 /// to the feed's next 15-minute slot.
 ///
-/// The legs are the Events dump, the GKG dump (`gkg-live`) and the opt-in
-/// DOC attention query (`gdelt-doc-live`).
+/// The legs run concurrently: the Events and (with `gkg-live`) GKG dumps
+/// share one read of `lastupdate.txt` and then download side by side from
+/// Cloud Storage, while the opt-in DOC leg (`gdelt-doc-live`) talks to
+/// `api.gdeltproject.org`, whose TLS handshake alone takes 8–10 s. Run in
+/// sequence, the first markers waited on all of them.
 pub(super) async fn gdelt_cycle(gdelt: &GdeltSource, limiter: &sched::Limiter) -> CycleReport {
     limiter.until_ready().await;
     let now = Utc::now();
 
     #[cfg(feature = "gdelt-doc-live")]
     let legs = {
-        let doc = doc_leg(gdelt, now).await;
-        let mut legs = dump_legs(gdelt).await;
+        let (doc, mut legs) = tokio::join!(doc_leg(gdelt, now), dump_legs(gdelt));
         legs.insert(0, doc);
         legs
     };
@@ -521,11 +523,30 @@ async fn doc_leg(gdelt: &GdeltSource, now: DateTime<Utc>) -> LegOutput {
     out
 }
 
-/// The dump legs: the Events export and, with `gkg-live`, the GKG file.
+/// The dump legs: read `lastupdate.txt` once, then fetch the Events export
+/// and, with `gkg-live`, the GKG file it names, concurrently. A failed
+/// pointer read fails both, reported as one `lastupdate` leg.
 async fn dump_legs(gdelt: &GdeltSource) -> Vec<LegOutput> {
-    let events = gdelt.fetch_events().await;
+    let refs = match gdelt.fetch_lastupdate().await {
+        Ok(refs) => refs,
+        Err(e) => {
+            let failure = fetch_failure(
+                "lastupdate",
+                &e,
+                source_gdelt::EVENTS_LASTUPDATE_URL.to_owned(),
+            );
+            return vec![LegOutput {
+                failures: vec![failure],
+                error: Some(("lastupdate", e)),
+                ..LegOutput::default()
+            }];
+        }
+    };
+    let events = gdelt.fetch_events_from(&refs);
     #[cfg(feature = "gkg-live")]
-    let gkg = gdelt.fetch_gkg().await;
+    let (events, gkg) = tokio::join!(events, gdelt.fetch_gkg_from(&refs));
+    #[cfg(not(feature = "gkg-live"))]
+    let events = events.await;
 
     let mut legs = vec![dump_leg(
         gdelt,
