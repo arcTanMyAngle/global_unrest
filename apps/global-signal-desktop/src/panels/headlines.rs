@@ -10,7 +10,7 @@ use storage::{BRIEFING_FAMILIES, HeadlineRow};
 use crate::app::App;
 use crate::style::{TEXT_DIM, TEXT_STRONG};
 
-use super::briefing::{family_color, source_name};
+use super::briefing::{family_color, readable_admin1, source_name};
 use super::{fmt_relative, fmt_ts, link_host, web_url};
 
 /// "Le Monde via GDELT", "reliefweb.int via Wikipedia Current events": the
@@ -98,8 +98,8 @@ fn headline_row(ui: &mut egui::Ui, row: &HeadlineRow, now: i64) {
         fmt_relative(row.ts_epoch_s, now),
         row.precision.label().to_string(),
     ];
-    if let Some(admin1) = &row.admin1 {
-        facts.push(admin1.clone());
+    if let Some(admin1) = row.admin1.as_deref().filter(|a| readable_admin1(a)) {
+        facts.push(admin1.to_string());
     }
     ui.label(RichText::new(facts.join(" · ")).small().color(TEXT_DIM))
         .on_hover_text(format!(

@@ -79,6 +79,18 @@ pub(super) fn count_text(brief: &FamilyBrief) -> String {
     }
 }
 
+/// GDELT stores admin-1 as a FIPS code ("NI05", "FR00"): a key, not a name a
+/// person can read. Those are left out of the "regions named" list until the
+/// source maps them to names.
+pub(super) fn readable_admin1(name: &str) -> bool {
+    let b = name.as_bytes();
+    !(b.len() == 4
+        && b[..2].iter().all(u8::is_ascii_uppercase)
+        && b[2..]
+            .iter()
+            .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase()))
+}
+
 /// How this window compares with the family's own usual level here, and a
 /// colour when it is worth drawing the eye.
 pub(super) fn spike_text(spike: Option<&FamilySpike>) -> (String, Option<Color32>) {
@@ -94,6 +106,25 @@ pub(super) fn spike_text(spike: Option<&FamilySpike>) -> (String, Option<Color32
             ),
             None,
         );
+    }
+    // Most places' median is zero: quiet most days. A ratio against that
+    // would turn one record into a "3×" spike, so below one expected record
+    // the honest answer is words, not a multiplier.
+    if spike.expected < 1.0 {
+        return if spike.observed >= 3 {
+            (
+                format!(
+                    "busier than usual ({} here; usually under 1 in a window this long)",
+                    spike.observed
+                ),
+                Some(WARN),
+            )
+        } else {
+            (
+                "usually quiet here; too few records to call unusual".into(),
+                None,
+            )
+        };
     }
     let r = spike.ratio();
     if r >= 1.5 {
@@ -225,11 +256,16 @@ impl App {
                 });
             ui.add_space(3.0);
         }
-        if !b.admin1.is_empty() {
+        let admin1: Vec<&(String, u64)> = b
+            .admin1
+            .iter()
+            .filter(|(a, _)| readable_admin1(a))
+            .collect();
+        if !admin1.is_empty() {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Regions named:").small().color(TEXT_DIM));
-                for (name, n) in &b.admin1 {
+                for (name, n) in admin1 {
                     ui.label(
                         RichText::new(format!("{name} ({n})"))
                             .small()
@@ -376,6 +412,24 @@ mod tests {
                 .0
                 .starts_with("below its usual")
         );
+        // Against a zero median: no multiplier, ever.
+        let (one, tint) = spike_text(Some(&spike(1, 0.0, 10)));
+        assert!(one.starts_with("usually quiet here"), "{one}");
+        assert!(tint.is_none());
+        let (busy, tint) = spike_text(Some(&spike(38, 0.0, 10)));
+        assert!(busy.starts_with("busier than usual (38 here"), "{busy}");
+        assert!(!busy.contains('×'));
+        assert_eq!(tint, Some(WARN));
+    }
+
+    #[test]
+    fn fips_admin1_codes_are_not_shown_as_names() {
+        assert!(!readable_admin1("NI05"));
+        assert!(!readable_admin1("FR00"));
+        assert!(!readable_admin1("FRA8"));
+        assert!(readable_admin1("Île-de-France"));
+        assert!(readable_admin1("TX"));
+        assert!(readable_admin1("Lagos"));
     }
 
     #[test]
