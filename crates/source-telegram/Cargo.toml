@@ -23,6 +23,7 @@ live = [
     "dep:grammers-client",
     "dep:grammers-session",
     "dep:grammers-mtsender",
+    "dep:jiff",
     "dep:serde_json",
 ]
 
@@ -45,6 +46,8 @@ grammers-mtsender = { workspace = true, optional = true }
 # `sqlite-storage` (and its duplicate vendored SQLite) — `src/file_session.rs`
 # replaces it, and serde supplies that file's derives.
 grammers-session = { workspace = true, optional = true }
+# grammers 0.12 dates; converted to chrono at the seam in `src/live.rs`.
+jiff = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 # Not optional: the ungated sweep loop bounds each channel's read with
 # `tokio::time::timeout` (`PER_CHANNEL_DEADLINE`), so a stalled read or a

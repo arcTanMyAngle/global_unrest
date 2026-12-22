@@ -355,9 +355,23 @@ allowlist each sweep is what draws the flood waits in the first place. So
 addresses for the session, and `PER_CHANNEL_DEADLINE` bounds each channel's
 read; the first timeout ends the sweep, since with flood waits failing fast it
 almost always means the connection is stalled and every later channel would
-time out too. Do not swap back to `Client::new`, and do not put the timeout around
+time out too. Do not drop back to the default retry policy, and do not put the timeout around
 the whole `fetch` instead: cancelling mid-channel loses `ChannelSweep::finish`
 and the next cycle counts the same messages again.
+
+Since grammers 0.12 the retry policy lives on the sender pool, not the client:
+`SenderPool::with_configuration(.., ConnectionParams { retry_policy, .. })`.
+`SenderPool::new` still installs the 60 s `AutoSleep`, so that call, not
+`Client::new`, is the one never to use in `live.rs`. 0.12's `AutoSleep` also
+gained `tries`; `1` matches 0.10, which retried only on the first failure.
+Message dates are `jiff::Timestamp` in 0.12 and are converted to `chrono` at
+the seam. Two quieter 0.12 changes:
+- `PeerInfo::extend_info` now lets the incoming value win (0.10 kept the
+  cached one), so `FileSession` follows the newest access hash.
+- 0.12 speaks API layer 233. A post there can carry its text only as a
+  `rich_message`, and then `text()` is empty. `sweep_history` logs a
+  per-channel `rich_only` count. If live runs show it is non-zero, flatten
+  the page blocks before folding.
 
 ### Bluesky's off switch is the socket, not the drain
 
