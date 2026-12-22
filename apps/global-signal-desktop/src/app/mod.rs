@@ -14,7 +14,7 @@ use daily_digest::{DayDigest, DayKey, DigestFacts};
 use geo_utils::CountryIndex;
 use renderer::{BasemapLayer, MapStyle, TileId};
 use storage::{
-    DigestDay, EpochWindow, EventPoint, ExportReport, IngestLogRow, IngestReport, RegionDetail,
+    DigestDay, EpochWindow, ExportReport, IngestLogRow, IngestReport, RegionDetail,
     RegionEventsPage, RegionHistoryPoint, Reply, SettingsDb, StorageHandle, TimelineHistogramPoint,
 };
 
@@ -25,11 +25,16 @@ use crate::media::{MediaHandle, MediaMsg, MediaSession};
 use crate::tiles::TileMsg;
 use crate::video::VideoPlayer;
 
+mod bench;
 mod filters;
 mod layers;
+mod map_queries;
 mod poll;
+mod prefetch;
+mod requery;
 mod stale_window;
 mod state;
+mod stats;
 
 pub use state::{
     Filters, HISTOGRAM_STACK_KINDS, HeatMetric, HistogramBucket, Page, Phase, Timeline,
@@ -78,6 +83,14 @@ pub struct App {
     /// the storage actor; persisted in settings.
     pub retention_days: Option<u32>,
     pending_ingest: Option<Reply<IngestReport>>,
+    /// A landed batch changed rows (or startup is not Ready yet): refresh
+    /// metadata and the map once the ingest queue is empty.
+    ingest_refresh_owed: bool,
+    /// A landed batch logged failures only: re-read the log once the queue
+    /// is empty.
+    ingest_log_owed: bool,
+    /// When the owed refresh runs, once the queue has stayed empty.
+    ingest_settle_at: Option<std::time::Instant>,
     pub ingest_report: Option<IngestReport>,
     pending_log: Option<Reply<(u64, Vec<IngestLogRow>)>>,
     pub ingest_log: Option<(u64, Vec<IngestLogRow>)>,
@@ -114,9 +127,10 @@ pub struct App {
     filters_dirty_since: Option<std::time::Instant>,
     dirty: bool,
 
-    pending_buckets: Option<Reply<Vec<RegionBucket>>>,
-    pending_points: Option<Reply<Vec<EventPoint>>>,
-    pending_alerts: Option<Reply<Vec<storage::AlertCell>>>,
+    /// The window queries behind the map layers (`map_queries.rs`).
+    map_queries: map_queries::MapQueries,
+    /// Top movers' region detail, read ahead of a click (`prefetch.rs`).
+    detail_prefetch: prefetch::DetailPrefetch,
     /// NOAA alert cells in the current window, kept at storage resolution so
     /// the overlay can re-roll to a different H3 parent on zoom without a new
     /// query — the same contract `window_buckets` has for the heatmap.
@@ -220,6 +234,10 @@ pub struct App {
     pub timeline_collapsed: bool,
     /// The typed custom-range row under the timeline controls is showing.
     pub custom_range_open: bool,
+    /// Storage queries issued and run (`stats.rs`).
+    stats: stats::QueryStats,
+    /// `LES_QUERY_BENCH` scripted run, if requested (`bench.rs`).
+    bench: Option<bench::Bench>,
 }
 
 /// Where the desktop keeps its databases and logs: `LES_DATA_DIR`, else the
@@ -247,9 +265,14 @@ impl App {
         tracing::info!(dir = %data_dir.display(), "data directory");
 
         let ctx = cc.egui_ctx.clone();
+        let stats = stats::QueryStats::default();
+        let executed = stats.executed_counter();
         let store = StorageHandle::open(
             Some(data_dir.join("signals.duckdb")),
-            Box::new(move || ctx.request_repaint()),
+            Box::new(move || {
+                executed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ctx.request_repaint();
+            }),
         )?;
         let settings = SettingsDb::open(&data_dir.join("settings.sqlite"))?;
         // Do not carry fixture-era theme selections into the live-only UI.
@@ -295,10 +318,6 @@ impl App {
         if removed > 0 {
             tracing::info!(removed, "legacy ACLED events removed");
         }
-        let pending_extent = Some(store.time_extent());
-        let pending_log = Some(store.ingest_log(20));
-        let pending_vocab = Some(store.theme_vocab());
-        let pending_histogram = Some(store.timeline_histogram());
 
         let ctx = cc.egui_ctx.clone();
         let (ingest_rx, ingest_handle) = ingest::spawn(move || ctx.request_repaint());
@@ -327,17 +346,20 @@ impl App {
             source_statuses: Vec::new(),
             retention_days,
             pending_ingest: None,
+            ingest_refresh_owed: false,
+            ingest_log_owed: false,
+            ingest_settle_at: None,
             ingest_report: None,
-            pending_log,
+            pending_log: None,
             ingest_log: None,
             show_log_window: false,
             show_how_to_read: !how_to_read_seen,
             disabled_sources,
-            pending_extent,
+            pending_extent: None,
             extent: None,
-            pending_vocab,
+            pending_vocab: None,
             theme_vocab: None,
-            pending_histogram,
+            pending_histogram: None,
             histogram_raw: Vec::new(),
             timeline_histogram: Vec::new(),
             timeline: Timeline {
@@ -355,9 +377,8 @@ impl App {
             filters_dirty_since: None,
             filters,
             dirty: false,
-            pending_buckets: None,
-            pending_points: None,
-            pending_alerts: None,
+            map_queries: map_queries::MapQueries::default(),
+            detail_prefetch: prefetch::DetailPrefetch::default(),
             alert_cells: Vec::new(),
             bucket_count: 0,
             window_buckets: Vec::new(),
@@ -401,7 +422,10 @@ impl App {
             region_popover: false,
             timeline_collapsed: false,
             custom_range_open: false,
+            stats,
+            bench: bench::Bench::from_env(),
         };
+        app.refresh_metadata();
 
         // Replay the saved off-switches before going online, so a disabled
         // source never gets one startup fetch in before the toggle lands.
@@ -687,28 +711,6 @@ impl App {
         self.pending_digest_facts = Some(self.store.digest_facts(day));
     }
 
-    fn fire_queries(&mut self) {
-        let Some(window) = self.current_window() else {
-            return;
-        };
-        let themes = (!self.filters.themes.is_empty()).then(|| self.filters.themes.clone());
-        self.pending_buckets = Some(self.store.query_buckets(window, themes.clone()));
-        self.pending_points = Some(self.store.query_points(
-            window,
-            Some(self.filters.kinds_for_query()),
-            themes,
-            self.filters.min_confidence,
-            self.filters.video_only,
-        ));
-        self.pending_alerts = Some(self.store.alert_cells(window));
-        if let Some(cell) = self.selected_cell {
-            // The window moved under the existing page, so the old offset no
-            // longer points at the same rows.
-            self.ledger_offset = 0;
-            self.fire_region_queries(cell, window);
-        }
-    }
-
     fn advance_playback(&mut self, ctx: &egui::Context) {
         if !self.timeline.playing || self.extent.is_none() {
             return;
@@ -745,6 +747,11 @@ impl App {
     }
 
     fn refresh_metadata(&mut self) {
+        self.map_queries.invalidate();
+        self.detail_prefetch.clear();
+        for kind in ["extent", "log", "vocab", "histogram"] {
+            self.stats.note(kind);
+        }
         self.pending_extent = Some(self.store.time_extent());
         self.pending_log = Some(self.store.ingest_log(20));
         self.pending_vocab = Some(self.store.theme_vocab());
@@ -875,6 +882,7 @@ impl eframe::App for App {
         self.poll_async();
         self.poll_tiles(&ctx);
         self.advance_playback(&ctx);
+        self.bench_tick(&ctx);
 
         // `?` reopens the reading guide. Ignored while a text field has focus
         // so typing a question mark into the theme filter doesn't fire it.
@@ -938,9 +946,8 @@ impl eframe::App for App {
             }
         }
 
-        if self.dirty && matches!(self.phase, Phase::Ready) {
-            self.dirty = false;
-            self.fire_queries();
+        if matches!(self.phase, Phase::Ready) {
+            self.pump_map_queries(&ctx);
         }
         self.request_tiles(&ctx);
         self.persist_settings(&ctx);

@@ -64,8 +64,17 @@ project with no published crate API to stabilize against.
   arrow keys, keeps the two counts separate, stamps editions AI-GENERATED,
   and shows an honest 3-minute generation clock.
 
+- **Snappier map.** Display-only filter changes no longer touch storage. The
+  confidence slider is debounced and shows results while you drag. Scrubbing,
+  playback and arrow keys slice a cached 7-day bucket set instead of
+  re-querying. A startup burst of live batches costs one refresh, not one
+  per batch. Clicking one of the top three movers fills the inspector from a
+  read-ahead.
+
 ### Fixed
 
+- Point markers no longer go missing in a window crowded with records of
+  hidden kinds: the kind filter now runs before the 100,000-row cap.
 - Arrows and other symbols no longer render as □.
 - Media searches for places with short words in their names (for example
   "United States of America", "Port-au-Prince") no longer fail at GDELT.

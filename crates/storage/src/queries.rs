@@ -79,18 +79,27 @@ pub(crate) fn do_query_buckets(
         .collect())
 }
 
+/// Distinct themes with usage counts, most-used first, counted in SQL.
+///
+/// `themes` holds a JSON string array. DuckDB's VARCHAR-to-list cast reads
+/// that text (quotes stripped, commas inside quotes kept, `\"` and `\\`
+/// unescaped), so the count never ships every row's theme list to Rust.
+/// `TRY_CAST` makes a malformed row count nothing rather than fail the whole
+/// vocabulary, as the old decode-in-Rust path did.
 pub(crate) fn do_theme_vocab(conn: &Connection) -> Result<Vec<(String, u32)>, StorageError> {
-    let mut stmt = conn.prepare("SELECT themes FROM events")?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    let mut counts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT theme, COUNT(*) AS n
+         FROM (SELECT unnest(TRY_CAST(themes AS VARCHAR[])) AS theme FROM events)
+         WHERE theme IS NOT NULL
+         GROUP BY theme
+         ORDER BY n DESC, theme",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut vocab = Vec::new();
     for row in rows {
-        let themes: Vec<String> = serde_json::from_str(&row?).unwrap_or_default();
-        for theme in themes {
-            *counts.entry(theme).or_insert(0) += 1;
-        }
+        let (theme, n) = row?;
+        vocab.push((theme, n.clamp(0, i64::from(u32::MAX)) as u32));
     }
-    let mut vocab: Vec<(String, u32)> = counts.into_iter().collect();
-    vocab.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(vocab)
 }
 
@@ -223,7 +232,12 @@ pub(crate) fn parse_source(s: &str) -> Result<SourceId, StorageError> {
     SourceId::parse(s).ok_or_else(|| StorageError::Corrupt(format!("unknown source `{s}`")))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// City/exact-precision points in a window for the map's marker layer.
+///
+/// The kind filter and a theme pre-filter run in SQL, ahead of the row
+/// `LIMIT`, so a window crowded with one kind can no longer push the kinds
+/// actually asked for past the cap, and filtered-out rows never leave
+/// DuckDB. The `themes` column is read only when filtering by it.
 pub(crate) fn do_query_points(
     conn: &Connection,
     window: EpochWindow,
@@ -232,84 +246,108 @@ pub(crate) fn do_query_points(
     min_confidence: f32,
     video_only: bool,
 ) -> Result<Vec<EventPoint>, StorageError> {
-    let mut stmt = conn.prepare(
+    if kinds.is_some_and(|k| k.is_empty()) || themes.is_some_and(|t| t.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let mut sql = String::from(
         "SELECT id, lat, lon, family, kind, location_role, location_precision,
-                location_confidence, ts_epoch_s, volume_count, headline, themes,
-                severity, source, urls, outlet_domains
-         FROM events
+                location_confidence, ts_epoch_s, volume_count, headline, severity,
+                source, urls, outlet_domains",
+    );
+    if themes.is_some() {
+        sql.push_str(", themes");
+    }
+    sql.push_str(
+        " FROM events
          WHERE ts_epoch_s >= ? AND ts_epoch_s < ?
            AND location_precision IN ('city', 'exact')
-           AND location_confidence >= ?
-         ORDER BY ts_epoch_s
-         LIMIT ?",
-    )?;
+           AND location_confidence >= ?",
+    );
+    let mut args: Vec<Box<dyn duckdb::ToSql>> = vec![
+        Box::new(window.0),
+        Box::new(window.1),
+        Box::new(min_confidence),
+    ];
+    if let Some(kinds) = kinds {
+        sql.push_str(&format!(
+            " AND kind IN ({})",
+            vec!["?"; kinds.len()].join(", ")
+        ));
+        args.extend(
+            kinds
+                .iter()
+                .map(|k| Box::new(k.as_str()) as Box<dyn duckdb::ToSql>),
+        );
+    }
+    if let Some(themes) = themes {
+        let (clause, patterns) = crate::ingest::theme_like_filter(themes);
+        sql.push_str(&format!(" AND ({clause})"));
+        args.extend(
+            patterns
+                .into_iter()
+                .map(|p| Box::new(p) as Box<dyn duckdb::ToSql>),
+        );
+    }
+    sql.push_str(" ORDER BY ts_epoch_s LIMIT ?");
+    args.push(Box::new(MAX_POINT_ROWS));
+    let mut stmt = conn.prepare(&sql)?;
+    let with_themes = themes.is_some();
     let rows = stmt.query_map(
-        params![window.0, window.1, min_confidence, MAX_POINT_ROWS],
+        duckdb::params_from_iter(args.iter().map(|a| a.as_ref())),
         |r| {
             Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, f64>(1)?,
-                r.get::<_, f64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, f32>(7)?,
-                r.get::<_, i64>(8)?,
-                r.get::<_, i64>(9)?,
-                r.get::<_, Option<String>>(10)?,
-                r.get::<_, String>(11)?,
-                r.get::<_, Option<f32>>(12)?,
-                r.get::<_, String>(13)?,
-                r.get::<_, String>(14)?,
-                r.get::<_, String>(15)?,
+                (
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, f32>(7)?,
+                ),
+                (
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                    r.get::<_, Option<f32>>(11)?,
+                    r.get::<_, String>(12)?,
+                    r.get::<_, String>(13)?,
+                    r.get::<_, String>(14)?,
+                    if with_themes {
+                        Some(r.get::<_, String>(15)?)
+                    } else {
+                        None
+                    },
+                ),
             ))
         },
     )?;
     let mut out = Vec::new();
     for row in rows {
         let (
-            id,
-            lat,
-            lon,
-            family,
-            kind,
-            role,
-            precision,
-            confidence,
-            ts,
-            volume,
-            headline,
-            themes_s,
-            severity,
-            source_s,
-            urls_s,
-            outlet_s,
+            (id, lat, lon, family, kind, role, precision, confidence),
+            (ts, volume, headline, severity, source_s, urls_s, outlet_s, themes_s),
         ) = row?;
-        let kind = parse_kind(&kind)?;
-        if let Some(filter) = kinds
-            && !filter.contains(&kind)
-        {
-            continue;
-        }
-        if let Some(filter) = themes {
+        if let (Some(filter), Some(themes_s)) = (themes, themes_s) {
+            // The LIKE pre-filter can over-match; the decoded list decides.
             let event_themes: Vec<String> = serde_json::from_str(&themes_s).unwrap_or_default();
             if !event_themes.iter().any(|t| filter.contains(t)) {
                 continue;
             }
         }
         let urls: Vec<String> = serde_json::from_str(&urls_s).unwrap_or_default();
-        let outlet_domains: Vec<String> = serde_json::from_str(&outlet_s).unwrap_or_default();
         let has_video = urls.iter().any(|u| core_types::is_video_url(u));
         if video_only && !has_video {
             continue;
         }
+        let outlet_domains: Vec<String> = serde_json::from_str(&outlet_s).unwrap_or_default();
         out.push(EventPoint {
             id: u64_from_db(id),
             lat,
             lon,
             family: parse_family(&family)?,
-            kind,
+            kind: parse_kind(&kind)?,
             location_role: parse_role(&role)?,
             precision: parse_precision(&precision)?,
             confidence,
@@ -1011,6 +1049,93 @@ mod tests {
         assert!(scores.spike_cold_start);
         assert_eq!(detail.coarse_share, 0.0);
         assert!(detail.baseline_hint.is_some());
+    }
+
+    /// The SQL count must agree with decoding each row's JSON in Rust, for
+    /// the theme shapes the sources actually produce: GDELT codes, spaces,
+    /// commas, brackets, apostrophes and non-ASCII names.
+    #[test]
+    fn theme_vocab_in_sql_matches_json_decoding() {
+        let store = open_mem();
+        let sets: [&[&str]; 4] = [
+            &["ECON_TAXATION", "with space", "comma,inside"],
+            &["ECON_TAXATION", "Île-de-France", "it's"],
+            &["[bracketed]", "comma,inside", "ECON_TAXATION"],
+            &[],
+        ];
+        let mut expected: std::collections::HashMap<String, u32> = Default::default();
+        let events: Vec<_> = sets
+            .iter()
+            .enumerate()
+            .map(|(i, themes)| {
+                let mut e = sample_event(900 + i as u32, EventKind::Protest, 1, 700);
+                e.themes = themes.iter().map(|t| t.to_string()).collect();
+                for t in *themes {
+                    *expected.entry(t.to_string()).or_insert(0) += 1;
+                }
+                e
+            })
+            .collect();
+        store.ingest(events, vec![]).wait().unwrap();
+        let mut expected: Vec<(String, u32)> = expected.into_iter().collect();
+        expected.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        assert_eq!(store.theme_vocab().wait().unwrap(), expected);
+    }
+
+    /// JSON escapes inside a theme decode the way serde wrote them.
+    #[test]
+    fn theme_vocab_in_sql_decodes_json_escapes() {
+        let store = open_mem();
+        let mut e = sample_event(950, EventKind::Protest, 1, 700);
+        e.themes = vec!["quote\"d".into(), "back\\slash".into()];
+        store.ingest(vec![e], vec![]).wait().unwrap();
+        let v = store.theme_vocab().wait().unwrap();
+        assert_eq!(v, vec![("back\\slash".into(), 1), ("quote\"d".into(), 1)]);
+    }
+
+    /// Kinds are filtered in SQL: only the asked-for kinds come back, an
+    /// empty kind or theme list matches nothing, and kinds and themes combine.
+    #[test]
+    fn query_points_filters_kinds_and_themes_in_sql() {
+        let store = open_mem();
+        let mut flood = sample_event(960, EventKind::NewsAttention, 1, 700);
+        flood.themes = vec!["flood".into()];
+        let events = vec![
+            sample_event(961, EventKind::Protest, 1, 700),
+            sample_event(962, EventKind::Conflict, 2, 700),
+            flood,
+        ];
+        store.ingest(events, vec![]).wait().unwrap();
+        let day = Utc
+            .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp();
+        let window = (day, day + 86_400);
+        let kinds = |k: Vec<EventKind>, themes: Option<Vec<String>>| {
+            let mut got: Vec<EventKind> = store
+                .query_points(window, Some(k), themes, 0.0, false)
+                .wait()
+                .unwrap()
+                .into_iter()
+                .map(|p| p.kind)
+                .collect();
+            got.sort_by_key(|k| k.as_str());
+            got
+        };
+        assert_eq!(
+            kinds(vec![EventKind::Protest, EventKind::NewsAttention], None),
+            vec![EventKind::NewsAttention, EventKind::Protest]
+        );
+        assert!(kinds(vec![], None).is_empty());
+        assert!(kinds(vec![EventKind::Protest], Some(vec![])).is_empty());
+        assert_eq!(
+            kinds(
+                vec![EventKind::Protest, EventKind::Conflict],
+                Some(vec!["labor".into()])
+            ),
+            vec![EventKind::Conflict, EventKind::Protest]
+        );
+        assert!(kinds(vec![EventKind::Protest], Some(vec!["flood".into()])).is_empty());
     }
 
     #[test]

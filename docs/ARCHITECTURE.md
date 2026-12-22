@@ -61,7 +61,20 @@ switches to fixtures when a source is unavailable.
 ### Threading model
 
 - **UI thread:** owns egui state and never blocks. It sends storage commands
-  and polls replies each frame.
+  and polls replies each frame, and asks storage for as little as a change
+  needs (`app/map_queries.rs`):
+  - Each map window query (buckets, points, alerts) keeps one request in
+    flight. A newer want waits for it rather than dropping it, so a drag
+    still shows results. The confidence slider fires after 150 ms of rest,
+    or every 300 ms at most mid-drag.
+  - Layer visibility toggles only repaint, and the heat metric re-aggregates
+    the buckets already held.
+  - Region buckets for the whole 7-day reach are read once per ingest and
+    sliced locally for scrubbing, playback and arrow keys.
+  - Queued ingest batches go to storage as one command, and their metadata
+    and map refresh waits for the queue to stay empty for 2 s.
+  - Once the map rests for 600 ms, the top three movers' region detail is
+    read ahead into a small LRU, dropped on every ingest refresh.
 - **Storage actor:** one OS thread owns the DuckDB connection, applies
   migrations, inserts normalized records, rebuilds buckets, serves queries,
   exports Parquet, and persists the Daily Events cache. DuckDB connections are
