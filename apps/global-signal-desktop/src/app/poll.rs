@@ -227,6 +227,7 @@ impl App {
 
         // 3. Window queries → rebuild layers.
         self.poll_map_queries();
+        self.poll_prefetch();
         if let Some(reply) = &self.pending_detail
             && let Some(result) = reply.try_take()
         {

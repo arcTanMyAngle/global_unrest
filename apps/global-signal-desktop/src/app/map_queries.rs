@@ -175,6 +175,11 @@ impl App {
                 self.fire_region_queries(cell, window);
             }
         }
+        // Read ahead only when the map itself has nothing left to fetch, so
+        // a scrub or playback never pays for it.
+        if self.map_queries.idle() && self.pending_detail.is_none() {
+            self.prefetch_movers();
+        }
         if let Some(wait) = self.map_queries.points.wake_in(now) {
             ctx.request_repaint_after(wait);
         }

@@ -30,6 +30,7 @@ mod filters;
 mod layers;
 mod map_queries;
 mod poll;
+mod prefetch;
 mod requery;
 mod state;
 mod stats;
@@ -127,6 +128,8 @@ pub struct App {
 
     /// The window queries behind the map layers (`map_queries.rs`).
     map_queries: map_queries::MapQueries,
+    /// Top movers' region detail, read ahead of a click (`prefetch.rs`).
+    detail_prefetch: prefetch::DetailPrefetch,
     /// NOAA alert cells in the current window, kept at storage resolution so
     /// the overlay can re-roll to a different H3 parent on zoom without a new
     /// query — the same contract `window_buckets` has for the heatmap.
@@ -374,6 +377,7 @@ impl App {
             filters,
             dirty: false,
             map_queries: map_queries::MapQueries::default(),
+            detail_prefetch: prefetch::DetailPrefetch::default(),
             alert_cells: Vec::new(),
             bucket_count: 0,
             window_buckets: Vec::new(),
@@ -728,6 +732,7 @@ impl App {
 
     fn refresh_metadata(&mut self) {
         self.map_queries.invalidate();
+        self.detail_prefetch.clear();
         for kind in ["extent", "log", "vocab", "histogram"] {
             self.stats.note(kind);
         }

@@ -204,6 +204,7 @@ impl App {
             && self.pending_histogram.is_none()
             && self.pending_log.is_none()
             && self.map_queries.idle()
+            && self.detail_prefetch.idle()
             && self.pending_detail.is_none()
             && self.pending_history.is_none()
             && self.pending_ledger.is_none()
