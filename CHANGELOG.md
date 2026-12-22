@@ -10,6 +10,18 @@ project with no published crate API to stabilize against.
 
 ### Changed
 
+- **Half the memory.** The desktop asks the GPU driver to allocate for size,
+  not speed, and caps DuckDB at 768 MB and 4 threads (`LES_DB_MEMORY_LIMIT_MB`
+  overrides the cap): a live session sits at about 214 MB private instead of
+  400 MB.
+- **Smoother pan and hover with many markers.** Each frame rebuilds only the
+  on-screen markers, and hover searches only the markers near the pointer.
+- **Quieter when idle.** The spike-halo pulse redraws less often, and only
+  while a halo is on screen and the pointer moved in the last 30 s.
+- **A stale cache opens on data, not an empty map.** When nothing stored is
+  recent enough for the window, it opens on the newest stored events and the
+  map says "Showing data from … UTC: nothing newer is stored yet"; live data
+  moves it back to now.
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a
   region lists each family on its own line, never a combined total. Esc
