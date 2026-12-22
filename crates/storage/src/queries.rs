@@ -10,12 +10,16 @@ use core_types::{
 use duckdb::{Connection, params};
 
 use crate::actor::{u64_from_db, u64_to_db};
+use crate::briefing::{NOT_PUBLISHER_ORIGIN, PlaceScope};
 use crate::ingest::read_theme_score_events;
 use crate::types::{
     AlertCell, BaselineDbRow, CoverageWindow, EpochWindow, EventPoint, HeadlineRow, IngestLogRow,
     LedgerRow, MAX_DETAIL_ROWS, MAX_POINT_ROWS, MAX_SOURCE_LINK_ROWS, RegionDetail,
     RegionEventsPage, RegionHistoryPoint, SourceLinkRow, StorageError, TimelineHistogramPoint,
 };
+
+/// Headlines kept per family in one drill-down, newest first.
+const MAX_HEADLINES_PER_FAMILY: usize = 15;
 
 /// The actor's memo of the theme-filtered map view: the full-history scoring
 /// of one theme set, valid while the `events` table is at `generation`.
@@ -205,7 +209,7 @@ pub(crate) fn parse_family(s: &str) -> Result<SignalFamily, StorageError> {
     SignalFamily::parse(s).ok_or_else(|| StorageError::Corrupt(format!("unknown family `{s}`")))
 }
 
-fn parse_role(s: &str) -> Result<LocationRole, StorageError> {
+pub(crate) fn parse_role(s: &str) -> Result<LocationRole, StorageError> {
     LocationRole::parse(s)
         .ok_or_else(|| StorageError::Corrupt(format!("unknown location role `{s}`")))
 }
@@ -352,7 +356,7 @@ pub(crate) fn do_region_history(
 
 pub(crate) fn do_region_events(
     conn: &Connection,
-    h3_cell: u64,
+    place: &PlaceScope,
     window: EpochWindow,
     offset: usize,
     limit: usize,
@@ -361,12 +365,15 @@ pub(crate) fn do_region_events(
     // attention" — that inverted form is what let chatter rollups land in the
     // event list. Enforced here rather than in the UI so no caller can
     // accidentally opt out of it. See docs/SIGNAL_MODEL.md.
-    const WHERE: &str = "WHERE h3_cell = ? AND ts_epoch_s >= ? AND ts_epoch_s < ?
-                           AND family IN ('recorded_event', 'official_alert')";
-    let cell = u64_to_db(h3_cell);
+    let where_ = format!(
+        "WHERE {} AND ts_epoch_s >= ? AND ts_epoch_s < ?
+           AND family IN ('recorded_event', 'official_alert') AND {NOT_PUBLISHER_ORIGIN}",
+        place.events_predicate()
+    );
+    let cell = place.param();
 
     let total: i64 = conn.query_row(
-        &format!("SELECT COUNT(*) FROM events {WHERE}"),
+        &format!("SELECT COUNT(*) FROM events {where_}"),
         params![cell, window.0, window.1],
         |r| r.get(0),
     )?;
@@ -376,7 +383,7 @@ pub(crate) fn do_region_events(
     let mut stmt = conn.prepare(&format!(
         "SELECT id, ts_epoch_s, kind, source, location_precision, location_confidence,
                 severity, headline, outlet_domains, urls
-         FROM events {WHERE}
+         FROM events {where_}
          ORDER BY ts_epoch_s DESC, id DESC
          LIMIT ? OFFSET ?"
     ))?;
@@ -434,20 +441,60 @@ pub(crate) fn do_region_events(
 
 pub(crate) fn do_region_detail(
     conn: &Connection,
-    h3_cell: u64,
+    place: &PlaceScope,
     window: EpochWindow,
 ) -> Result<RegionDetail, StorageError> {
-    let mut stmt = conn.prepare(
+    let pred = place.events_predicate();
+    let mut detail = RegionDetail::default();
+
+    // Exact totals first, so a busy country is not undercounted by the scan
+    // cap below. Per family, in that family's own unit, never summed across.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT family, kind, COUNT(*), SUM(volume_count) FROM events
+         WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+         GROUP BY family, kind
+         ORDER BY kind"
+    ))?;
+    let totals = stmt.query_map(params![place.param(), window.0, window.1], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+        ))
+    })?;
+    let mut n_total = 0u64;
+    for row in totals {
+        let (family_s, kind_s, count, volume) = row?;
+        let family = parse_family(&family_s)?;
+        let count = count.max(0) as u64;
+        let volume = volume.unwrap_or(0).max(0) as u64;
+        n_total += count;
+        detail
+            .counts_by_kind
+            .push((parse_kind(&kind_s)?, count.min(u64::from(u32::MAX)) as u32));
+        // Articles are attention-only and posts chatter-only: a chatter or
+        // alert row's volume added here would restate posts as articles —
+        // the artefact docs/SIGNAL_MODEL.md exists to stop.
+        if family.enters_attention() {
+            detail.total_articles += volume;
+        }
+        if family == SignalFamily::Chatter {
+            detail.chatter_posts += volume;
+        }
+    }
+
+    let mut stmt = conn.prepare(&format!(
         "SELECT source, family, kind, themes, headline, outlet_domains, urls,
                 location_confidence, location_precision, volume_count,
-                ts_epoch_s
+                ts_epoch_s, location_role, admin1
          FROM events
-         WHERE h3_cell = ? AND ts_epoch_s >= ? AND ts_epoch_s < ?
-         ORDER BY volume_count DESC, ts_epoch_s DESC
-         LIMIT ?",
-    )?;
+         WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+         ORDER BY ts_epoch_s DESC, id DESC
+         LIMIT ?"
+    ))?;
     let rows = stmt.query_map(
-        params![u64_to_db(h3_cell), window.0, window.1, MAX_DETAIL_ROWS],
+        params![place.param(), window.0, window.1, MAX_DETAIL_ROWS],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -461,19 +508,17 @@ pub(crate) fn do_region_detail(
                 r.get::<_, String>(8)?,
                 r.get::<_, i64>(9)?,
                 r.get::<_, i64>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, Option<String>>(12)?,
             ))
         },
     )?;
 
-    let mut detail = RegionDetail {
-        h3_cell,
-        ..Default::default()
-    };
-    let mut kind_counts: std::collections::BTreeMap<&'static str, (EventKind, u32)> =
-        std::collections::BTreeMap::new();
     let mut theme_counts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut outlets: HashSet<String> = HashSet::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut per_family: std::collections::HashMap<SignalFamily, usize> =
+        std::collections::HashMap::new();
     let mut conf_sum = 0.0f64;
     let mut n_rows = 0u32;
     let mut n_coarse = 0u32;
@@ -491,6 +536,8 @@ pub(crate) fn do_region_detail(
             precision_s,
             volume,
             ts,
+            role_s,
+            admin1,
         ) = row?;
         let source = parse_source(&source_s)?;
         let family = parse_family(&family_s)?;
@@ -501,29 +548,22 @@ pub(crate) fn do_region_detail(
         let urls: Vec<String> = serde_json::from_str(&urls_s).unwrap_or_default();
 
         n_coarse += u32::from(!precision.renders_as_point());
-        kind_counts.entry(kind.as_str()).or_insert((kind, 0)).1 += 1;
         for theme in themes {
             *theme_counts.entry(theme).or_insert(0) += 1;
         }
-        // Outlets and article totals are attention-only. A chatter or alert
-        // row carries neither, and adding its volume here would restate posts
-        // as articles — the artefact docs/SIGNAL_MODEL.md exists to stop.
         if family.enters_attention() {
             for domain in &domains {
                 outlets.insert(domain.clone());
             }
-            detail.total_articles += volume.max(0) as u64;
-        }
-        if family == SignalFamily::Chatter {
-            detail.chatter_posts += volume.max(0) as u64;
         }
         conf_sum += f64::from(confidence);
         n_rows += 1;
 
         if detail.source_links.len() < MAX_SOURCE_LINK_ROWS {
             let unique_urls: Vec<String> = urls
-                .into_iter()
-                .filter(|url| seen_urls.insert(url.clone()))
+                .iter()
+                .filter(|url| seen_urls.insert((*url).clone()))
+                .cloned()
                 .collect();
             if !unique_urls.is_empty() {
                 detail.source_links.push(SourceLinkRow {
@@ -536,23 +576,32 @@ pub(crate) fn do_region_detail(
             }
         }
 
+        // Newest first, capped per family so a flood of one family cannot
+        // push another family's headlines out of the drill-down.
+        let taken = per_family.entry(family).or_insert(0);
         if let Some(headline) = headline
-            && detail.headlines.len() < 30
+            && *taken < MAX_HEADLINES_PER_FAMILY
         {
+            *taken += 1;
             detail.headlines.push(HeadlineRow {
                 ts_epoch_s: ts,
                 family,
                 kind,
+                source,
                 headline,
                 outlet_domains: domains,
+                urls,
                 confidence,
                 precision,
-                volume_count: volume as u32,
+                location_role: parse_role(&role_s)?,
+                admin1: admin1.filter(|a| !a.trim().is_empty()),
+                volume_count: volume.clamp(0, i64::from(u32::MAX)) as u32,
             });
         }
     }
 
-    detail.counts_by_kind = kind_counts.into_values().collect();
+    detail.rows_scanned = n_rows;
+    detail.truncated = u64::from(n_rows) < n_total;
     let mut themes: Vec<(String, u32)> = theme_counts.into_iter().collect();
     themes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     themes.truncate(12);
@@ -569,10 +618,13 @@ pub(crate) fn do_region_detail(
         0.0
     };
 
-    // Window-composed score components from this cell's stored buckets.
-    let buckets = select_buckets(conn, window, Some(h3_cell))?;
-    detail.scores = analytics::compose_window(&buckets, window);
-    detail.baseline_hint = buckets.last().map(|b| b.baseline);
+    // Window-composed score components from the cell's stored buckets. A
+    // country has no such thing: its cells' scores do not add up.
+    if let PlaceScope::Cell(h3_cell) = place {
+        let buckets = select_buckets(conn, window, Some(*h3_cell))?;
+        detail.scores = analytics::compose_window(&buckets, window);
+        detail.baseline_hint = buckets.last().map(|b| b.baseline);
+    }
     Ok(detail)
 }
 
@@ -988,7 +1040,7 @@ mod tests {
             .unwrap()
             .timestamp();
         let detail = store
-            .region_detail(400, (day, day + 86_400))
+            .region_detail(400_u64, (day, day + 86_400))
             .wait()
             .unwrap();
         let total: u32 = detail.counts_by_kind.iter().map(|(_, c)| c).sum();
@@ -1125,7 +1177,7 @@ mod tests {
             .unwrap();
 
         let page = store
-            .region_events(100, (day, day + 86_400), 0, 50)
+            .region_events(100_u64, (day, day + 86_400), 0, 50)
             .wait()
             .unwrap();
         assert_eq!(page.total, 2, "only the cell's discrete events count");
@@ -1159,7 +1211,10 @@ mod tests {
         let window = (day, day + 86_400);
         let mut seen = Vec::new();
         for offset in [0usize, 2, 4] {
-            let page = store.region_events(100, window, offset, 2).wait().unwrap();
+            let page = store
+                .region_events(100_u64, window, offset, 2)
+                .wait()
+                .unwrap();
             assert_eq!(page.total, 5);
             assert_eq!(page.offset, offset);
             seen.extend(page.rows.iter().map(|r| r.id));
@@ -1169,7 +1224,7 @@ mod tests {
         assert_eq!(unique.len(), 5, "a row appeared on two pages");
 
         // Past the end is empty, not an error.
-        let past = store.region_events(100, window, 99, 2).wait().unwrap();
+        let past = store.region_events(100_u64, window, 99, 2).wait().unwrap();
         assert!(past.rows.is_empty());
         assert_eq!(past.total, 5);
     }

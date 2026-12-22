@@ -8,7 +8,7 @@ use core_types::{GeoTemporalEvent, IngestFailure, bucket_start_epoch};
 use duckdb::{Connection, params};
 
 use crate::actor::{u64_from_db, u64_to_db};
-use crate::queries::{parse_family, parse_kind, parse_precision};
+use crate::queries::{parse_family, parse_kind, parse_precision, parse_role};
 use crate::types::{IngestReport, StorageError};
 
 /// Ids per `IN (...)` lookup chunk when deduplicating an ingest batch.
@@ -200,7 +200,8 @@ pub(crate) fn do_purge_source(
         "DROP TABLE events;
          ALTER TABLE events_purged RENAME TO events;
          CREATE INDEX idx_events_ts ON events (ts_epoch_s);
-         CREATE INDEX idx_events_cell ON events (h3_cell);",
+         CREATE INDEX idx_events_cell ON events (h3_cell);
+         CREATE INDEX idx_events_country ON events (country_iso);",
     )?;
 
     // Ingest log is small, direct DELETE is fine.
@@ -396,7 +397,8 @@ fn clear_rebuild_marker(conn: &Connection) -> Result<(), StorageError> {
 /// The event columns scoring consumes, in the order both read paths bind.
 const SCORE_EVENT_COLS: &str =
     "h3_cell, ts_epoch_s, family, kind, volume_count, distinct_source_count,
-     location_confidence, severity, location_precision, themes, outlet_domains";
+     location_confidence, severity, location_precision, themes, outlet_domains,
+     location_role";
 
 /// Read back the event columns that scoring consumes.
 ///
@@ -452,6 +454,7 @@ type ScoreRow = (
     String,
     String,
     String,
+    String,
 );
 
 fn score_row(r: &duckdb::Row<'_>) -> duckdb::Result<ScoreRow> {
@@ -467,16 +470,19 @@ fn score_row(r: &duckdb::Row<'_>) -> duckdb::Result<ScoreRow> {
         r.get(8)?,
         r.get(9)?,
         r.get(10)?,
+        r.get(11)?,
     ))
 }
 
 fn score_event(row: ScoreRow) -> Result<analytics::ScoreEvent, StorageError> {
-    let (cell, ts, family, kind, volume, sources, conf, severity, precision, themes, outlets) = row;
+    let (cell, ts, family, kind, volume, sources, conf, severity, precision, themes, outlets, role) =
+        row;
     Ok(analytics::ScoreEvent {
         h3_cell: u64_from_db(cell),
         ts_epoch_s: ts,
         family: parse_family(&family)?,
         kind: parse_kind(&kind)?,
+        location_role: parse_role(&role)?,
         volume_count: volume.max(0) as u32,
         distinct_source_count: sources.max(0) as u32,
         location_confidence: conf,

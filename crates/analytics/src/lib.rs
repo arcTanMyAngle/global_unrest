@@ -10,8 +10,8 @@ pub mod scoring;
 use std::collections::{BTreeMap, HashSet};
 
 use core_types::{
-    BUCKET_SECS, EventKind, FamilyBucket, GeoTemporalEvent, RegionBucket, SignalFamily,
-    bucket_start_epoch,
+    BUCKET_SECS, EventKind, FamilyBucket, GeoTemporalEvent, LocationRole, RegionBucket,
+    SignalFamily, bucket_start_epoch,
 };
 
 /// Every scoring constant, named (docs/SCORING.md). Nothing in the score
@@ -106,6 +106,9 @@ pub struct ScoreEvent {
     /// counts are never scored) — see docs/SIGNAL_MODEL.md.
     pub family: SignalFamily,
     pub kind: EventKind,
+    /// What the coordinates mean. Only spatially meaningful roles enter the
+    /// per-family tables (`PublisherOrigin` is the outlet's country).
+    pub location_role: LocationRole,
     /// Volume in this family's own unit. Never summed across families.
     pub volume_count: u32,
     pub distinct_source_count: u32,
@@ -124,6 +127,7 @@ impl From<&GeoTemporalEvent> for ScoreEvent {
             ts_epoch_s: ev.ts_utc.timestamp(),
             family: ev.family,
             kind: ev.kind,
+            location_role: ev.location_role,
             volume_count: ev.volume_count,
             distinct_source_count: ev.distinct_source_count,
             location_confidence: ev.location_confidence,
@@ -231,9 +235,14 @@ pub fn score_buckets(events: &[ScoreEvent]) -> ScoredBuckets {
         let a = map.entry((ev.h3_cell, bucket_start)).or_default();
         let age = (bucket_start + BUCKET_SECS - ev.ts_epoch_s) as f64;
 
-        let slot = &mut a.family[family_index(ev.family)];
-        slot.0 += 1;
-        slot.1 += u64::from(ev.volume_count);
+        // The family tables are spatial: a publisher-origin row sits at the
+        // outlet's country, not the story's, so it shades no family's cell
+        // and moves no family's baseline (docs/SIGNAL_MODEL.md).
+        if ev.location_role.is_spatially_meaningful() {
+            let slot = &mut a.family[family_index(ev.family)];
+            slot.0 += 1;
+            slot.1 += u64::from(ev.volume_count);
+        }
 
         if ev.family.enters_generic_spike() && ev.kind.enters_scoring() {
             a.generic_count += 1;
@@ -809,6 +818,7 @@ mod tests {
             ts_epoch_s: ts,
             family: kind.family(),
             kind,
+            location_role: LocationRole::EventSite,
             volume_count: 1,
             distinct_source_count: 1,
             location_confidence: 0.9,
@@ -1410,6 +1420,23 @@ mod tests {
         assert!(!by_family.contains_key(&SignalFamily::OfficialAlert));
         // The 300 posts appear nowhere near the 9 articles.
         assert_eq!(scored.buckets[0].article_count, 9);
+    }
+
+    #[test]
+    fn publisher_origin_rows_stay_out_of_the_family_tables() {
+        let doc = ScoreEvent {
+            location_role: LocationRole::PublisherOrigin,
+            ..score_ev(EventKind::NewsAttention, 5, 1_000)
+        };
+        let scored = score_buckets(&[doc, score_ev(EventKind::Protest, 5, 1_200)]);
+        let families: Vec<SignalFamily> = scored.family_buckets.iter().map(|f| f.family).collect();
+        assert_eq!(families, vec![SignalFamily::RecordedEvent]);
+        assert!(
+            scored
+                .family_baselines
+                .iter()
+                .all(|b| b.family != SignalFamily::MediaAttention)
+        );
     }
 
     /// Silence detection needs a family to be able to go quiet against its

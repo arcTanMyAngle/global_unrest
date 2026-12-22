@@ -99,7 +99,6 @@ pub struct TimelineHistogramPoint {
     pub count: u32,
 }
 
-/// One headline row in the region inspector.
 /// One H3 cell carrying NOAA/NWS weather alerts in a window — the input to
 /// the map's alert overlay (docs/VISUALIZATION.md V3 item 8).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,15 +111,27 @@ pub struct AlertCell {
     pub alerts: u32,
 }
 
+/// One headline row in the place drill-down: source metadata only, never an
+/// article body.
 #[derive(Debug, Clone)]
 pub struct HeadlineRow {
     pub ts_epoch_s: i64,
     pub family: SignalFamily,
     pub kind: EventKind,
+    /// The adapter the record came from; the outlet, when there is one, is in
+    /// `outlet_domains`.
+    pub source: SourceId,
     pub headline: String,
     pub outlet_domains: Vec<String>,
+    /// Links the upstream record carried (article, report, post page). The UI
+    /// opens them only when clicked.
+    pub urls: Vec<String>,
     pub confidence: f32,
     pub precision: LocationPrecision,
+    /// What the coordinates mean for this record (docs/SIGNAL_MODEL.md).
+    pub location_role: LocationRole,
+    /// The admin-1 area the source named, when it named one.
+    pub admin1: Option<String>,
     /// Volume in `family`'s own unit — see docs/SIGNAL_MODEL.md.
     pub volume_count: u32,
 }
@@ -138,11 +149,18 @@ pub struct SourceLinkRow {
     pub urls: Vec<String>,
 }
 
-/// Aggregated detail for one region (H3 cell) over a window.
+/// Aggregated detail for one place (an H3 cell or a country) over a window.
+///
+/// `counts_by_kind`, `total_articles` and `chatter_posts` are exact. Themes,
+/// outlets, headlines, links and confidence come from the newest
+/// `rows_scanned` records; `truncated` says when that was not all of them.
 #[derive(Debug, Clone, Default)]
 pub struct RegionDetail {
-    pub h3_cell: u64,
     pub counts_by_kind: Vec<(EventKind, u32)>,
+    /// Records the per-row fields were built from, newest first.
+    pub rows_scanned: u32,
+    /// The window held more records than the scan cap.
+    pub truncated: bool,
     pub top_themes: Vec<(String, u32)>,
     pub headlines: Vec<HeadlineRow>,
     pub source_links: Vec<SourceLinkRow>,
@@ -157,7 +175,8 @@ pub struct RegionDetail {
     /// field precisely so it can never be added to `total_articles`.
     pub chatter_posts: u64,
     /// Window-composed score components (`analytics::compose_window` over
-    /// this cell's stored buckets); `None` when the window holds no buckets.
+    /// this cell's stored buckets); `None` when the window holds no buckets,
+    /// and always `None` for a country — per-cell scores do not add up.
     pub scores: Option<analytics::WindowScores>,
     /// Share of the cell's records geocoded only to country/admin1 level.
     /// High values earn a low-confidence badge in the UI.
