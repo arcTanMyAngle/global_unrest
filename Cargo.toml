@@ -99,6 +99,9 @@ grammers-session = { version = "0.12", default-features = false, features = [
     "serde",
 ] }
 grammers-mtsender = "0.12"
+# grammers 0.12 exposes message dates and search bounds as `jiff` timestamps;
+# source-telegram converts at its seam. Already in the tree via grammers.
+jiff = "0.2"
 h3o = "0.11"
 # GDELT live ingestion (M3). rustls (not native-tls) so CI stays OpenSSL-free
 # on both Windows and Linux; no default TLS/http2 pulled in.

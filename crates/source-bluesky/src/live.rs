@@ -264,9 +264,16 @@ async fn stream_forever(
 /// in this workspace's tree — one provider per process. Installing is
 /// idempotent here: an `Err` means something already installed one, which is
 /// exactly the desired end state.
+///
+/// rustls 0.23.48 deprecated `ring::default_provider` because `ring` has no
+/// post-quantum key exchange; the replacement it points to is `aws-lc-rs`,
+/// whose cmake/NASM build this workspace deliberately avoids (see the
+/// `rustls` pin in the root `Cargo.toml`). Keeping `ring` is the intended
+/// posture, so the deprecation is allowed here rather than worked around.
 fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

@@ -27,12 +27,11 @@ use core_types::{
     GeoTemporalEvent, NormalizeError, RawRecord, SignalSource, SourceError, SourceFilters,
     SourceId, TimeWindow,
 };
-use grammers_client::client::{AutoSleep, ClientConfiguration};
 use grammers_client::media::Media;
 use grammers_client::session::types::PeerRef;
 use grammers_client::tl::enums::MessagesFilter;
 use grammers_client::{Client, InvocationError};
-use grammers_mtsender::SenderPool;
+use grammers_mtsender::{AutoSleep, ConnectionParams, SenderPool};
 use media_search::{MediaHit, MediaQuery};
 use tokio::sync::OnceCell;
 
@@ -47,6 +46,20 @@ use crate::{ChannelOrchestrator, ChannelReader, PeerCache, media};
 /// logs and skips per channel, and [`crate::PER_CHANNEL_DEADLINE`] bounds
 /// what short waits can add up to.
 const FLOOD_SLEEP_THRESHOLD: Duration = Duration::from_secs(5);
+
+/// grammers 0.12 dates are `jiff` timestamps; this crate's seam
+/// ([`crate::ChannelReader`]) and every consumer speak `chrono`. Telegram
+/// dates are whole Unix seconds, so this is lossless.
+fn to_chrono(ts: jiff::Timestamp) -> DateTime<Utc> {
+    DateTime::from_timestamp(ts.as_second(), 0).unwrap_or_default()
+}
+
+/// The inverse, for `search_messages`' `min_date`/`max_date`, which send
+/// whole seconds anyway.
+fn to_jiff(dt: DateTime<Utc>) -> Result<jiff::Timestamp, SourceError> {
+    jiff::Timestamp::from_second(dt.timestamp())
+        .map_err(|e| SourceError::Other(format!("media query date out of range: {e}")))
+}
 
 struct Conn {
     client: Client,
@@ -164,18 +177,23 @@ impl TelegramSource {
                         ))
                     })?;
                     let session = Arc::new(session);
-                    let SenderPool { runner, handle, .. } =
-                        SenderPool::new(Arc::clone(&session), self.api_id);
-                    let client = Client::with_configuration(
-                        handle,
-                        ClientConfiguration {
+                    // grammers 0.12 moved the retry policy from the client
+                    // to the sender pool. `tries: 1` keeps 0.10's behavior:
+                    // at most one retry, and only for a short flood wait or
+                    // an I/O error.
+                    let SenderPool { runner, handle, .. } = SenderPool::with_configuration(
+                        Arc::clone(&session),
+                        self.api_id,
+                        ConnectionParams {
                             retry_policy: Box::new(AutoSleep {
+                                tries: std::num::NonZeroU32::MIN,
                                 threshold: FLOOD_SLEEP_THRESHOLD,
                                 io_errors_as_flood_of: Some(Duration::from_secs(1)),
                             }),
-                            ..ClientConfiguration::default()
+                            ..ConnectionParams::default()
                         },
                     );
+                    let client = Client::new(handle);
                     let runner_task = tokio::spawn(runner.run());
                     let authorized = client.is_authorized().await.map_err(|e| {
                         SourceError::Other(format!("checking telegram session: {e}"))
@@ -344,12 +362,31 @@ impl ChannelReader for GrammersReader<'_> {
             Some(id) => iter.offset_id(id).reverse(true).limit(limit),
             None => iter.limit(limit),
         };
+        // grammers 0.12 speaks API layer 233, where a post may carry its text
+        // only as a `rich_message` (page blocks) and `text()` is then empty.
+        // Such posts fold in as text-less; count them so a live run shows
+        // whether that gap is real before anyone writes a block flattener.
+        let mut rich_only = 0usize;
         loop {
             match iter.next().await {
                 // Borrowed, folded into the accumulator, and gone — nothing
                 // here accumulates message text.
-                Ok(Some(msg)) => on_message(msg.id(), msg.text(), msg.date()),
-                Ok(None) => return Ok(()),
+                Ok(Some(msg)) => {
+                    if msg.text().is_empty() && msg.rich_message().is_some() {
+                        rich_only += 1;
+                    }
+                    on_message(msg.id(), msg.text(), to_chrono(msg.date()));
+                }
+                Ok(None) => {
+                    if rich_only > 0 {
+                        tracing::info!(
+                            channel,
+                            rich_only,
+                            "telegram posts with rich-message text only; their text is not scanned"
+                        );
+                    }
+                    return Ok(());
+                }
                 Err(e) => {
                     if stale_peer(&e) {
                         self.peers.forget(channel);
@@ -370,15 +407,15 @@ impl ChannelReader for GrammersReader<'_> {
             return Ok(Vec::new());
         };
 
-        // `min_date`/`max_date` want a fixed-offset timestamp; the query
-        // carries UTC, so this is a representation change, not a shift.
+        // `min_date`/`max_date` want a `jiff` timestamp; the query carries
+        // UTC, so this is a representation change, not a shift.
         let mut iter = self
             .client
             .search_messages(peer_ref)
             .query(text)
             .filter(MessagesFilter::InputMessagesFilterVideo)
-            .min_date(&query.start.fixed_offset())
-            .max_date(&query.end.fixed_offset())
+            .min_date(to_jiff(query.start)?)
+            .max_date(to_jiff(query.end)?)
             .limit(media::PER_CHANNEL_LIMIT);
 
         let mut found = Vec::new();
@@ -407,7 +444,7 @@ impl ChannelReader for GrammersReader<'_> {
             found.push(ChannelVideo {
                 id: msg.id(),
                 caption: msg.text().to_owned(),
-                date: msg.date(),
+                date: to_chrono(msg.date()),
                 mime_type,
                 file_name,
                 has_document,

@@ -15,7 +15,7 @@
 //! implements it directly over a JSON file instead.
 //!
 //! `SessionData` carries the whole state and has all-public fields, but it
-//! has **no serde derives in 0.10.0** (its component types do, behind the
+//! has **no serde derives (checked in 0.10 and 0.12)** (its component types do, behind the
 //! crate's `serde` feature) — hence the hand-written [`PersistedSession`]
 //! mirror rather than serializing `SessionData` itself.
 //!
@@ -232,8 +232,7 @@ impl Session for FileSession {
         Box::pin(async move { Ok(self.data()?.peer_infos.get(&peer).cloned()) })
     }
 
-    fn cache_peer(&self, peer: &PeerInfo) -> BoxFuture<'_, Result<(), FileSessionError>> {
-        let peer = peer.clone();
+    fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), FileSessionError>> {
         Box::pin(async move {
             let mut data = self.data()?;
             // `extend_info` reports whether the peers matched in type and id,
@@ -390,7 +389,7 @@ mod tests {
             kind: None,
         };
         let session = FileSession::load(&path).unwrap();
-        session.cache_peer(&peer).await.unwrap();
+        session.cache_peer(peer.clone()).await.unwrap();
 
         let reloaded = FileSession::load(&path).unwrap();
         assert_eq!(
