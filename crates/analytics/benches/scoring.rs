@@ -4,7 +4,7 @@
 use std::hint::black_box;
 
 use analytics::{ScoreEvent, compose_window, score_buckets};
-use core_types::{BUCKET_SECS, EventKind, SignalFamily};
+use core_types::{BUCKET_SECS, EventKind, LocationRole, SignalFamily};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 /// Deterministic synthetic events: `n` records spread over ~200 cells and
@@ -43,6 +43,7 @@ fn synth_events(n: usize) -> Vec<ScoreEvent> {
                 } else {
                     EventKind::Protest
                 },
+                location_role: LocationRole::EventSite,
                 volume_count: (r % 40) as u32 + 1,
                 distinct_source_count: (r % 4) as u32 + 1,
                 location_confidence: 0.85,

@@ -7,11 +7,14 @@ use egui::{Color32, Rect, RichText};
 use crate::app::{App, Page};
 use crate::style::{ACCENT, RAIL_BG, TEXT_DIM, section_header};
 
+mod briefing;
 mod filters;
+mod headlines;
 mod help;
 mod inspector;
 mod legend;
 mod map;
+mod search;
 mod timeline;
 
 /// Fill behind the selected nav row.

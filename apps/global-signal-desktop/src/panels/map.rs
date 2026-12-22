@@ -1,6 +1,5 @@
 //! Central map, its overlay, and the marker and region popovers.
 
-use core_types::SignalFamily;
 use egui::{Align2, Color32, FontId, Rect, RichText, Vec2};
 
 use crate::app::{App, Phase, WindowLen};
@@ -99,13 +98,16 @@ impl App {
             .order(egui::Order::Middle)
             .fixed_pos(map_rect.min + Vec2::new(10.0, 10.0))
             .show(ctx, |ui| {
-                if ui
-                    .button("World view")
-                    .on_hover_text("Zoom back out to the whole world")
-                    .clicked()
-                {
-                    self.map.viewport = None;
-                }
+                ui.horizontal_top(|ui| {
+                    if ui
+                        .button("World view")
+                        .on_hover_text("Zoom back out to the whole world")
+                        .clicked()
+                    {
+                        self.map.viewport = None;
+                    }
+                    ui.vertical(|ui| self.place_search_box(ui));
+                });
             });
         if matches!(self.phase, Phase::Ready) && self.extent.is_none() {
             egui::Area::new(egui::Id::new("map-first-run"))
@@ -263,24 +265,23 @@ impl App {
         }
     }
 
-    /// The popover for a clicked region: one line per signal family, never a
-    /// combined total, with the full breakdown in the inspector.
+    /// The popover for the selected place: its briefing, one line per signal
+    /// family and never a combined total, with the full drill-down in the
+    /// inspector.
     fn region_popover_ui(&mut self, ctx: &egui::Context) {
         if !self.region_popover || self.pinned_marker.is_some() {
             return;
         }
-        let Some(cell) = self.selected_cell else {
+        let Some(place) = self.place.selected.clone() else {
             return;
         };
-        let Ok((lon, lat)) = geo_utils::cell_center_lonlat(cell) else {
-            return;
-        };
+        let (lon, lat) = place.anchor;
         let Some(at) = self.map.project(lon, lat) else {
             return;
         };
-        let style = self.map.style.clone();
         let mut close = false;
         let mut widen = false;
+        let mut whole_country = false;
         egui::Area::new(egui::Id::new("region-popover"))
             .order(egui::Order::Foreground)
             .fixed_pos(at + Vec2::new(18.0, -16.0))
@@ -289,15 +290,13 @@ impl App {
                 egui::Frame::popup(ui.style())
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_max_width(290.0);
+                        ui.set_max_width(300.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(
-                                    self.selected_label.as_deref().unwrap_or("Open water"),
-                                )
-                                .size(15.0)
-                                .strong()
-                                .color(crate::style::TEXT_STRONG),
+                                RichText::new(&place.title)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(crate::style::TEXT_STRONG),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -307,89 +306,26 @@ impl App {
                                 },
                             );
                         });
-                        let Some(detail) = &self.detail else {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(
-                                    RichText::new("Looking up what is reported here…")
-                                        .color(TEXT_DIM),
-                                );
-                            });
-                            return;
-                        };
-                        let family = |f: SignalFamily| -> u32 {
-                            detail
-                                .counts_by_kind
-                                .iter()
-                                .filter(|(k, _)| k.family() == f)
-                                .map(|(_, c)| *c)
-                                .sum()
-                        };
-                        let events = family(SignalFamily::RecordedEvent);
-                        let attention = family(SignalFamily::MediaAttention);
-                        let alerts = family(SignalFamily::OfficialAlert);
-                        let chatter = family(SignalFamily::Chatter);
-                        let row = |ui: &mut egui::Ui, color: Color32, text: String, dim: bool| {
-                            ui.horizontal(|ui| {
-                                crate::style::dot_swatch(ui, color);
-                                let t = RichText::new(text);
-                                ui.label(if dim { t.color(TEXT_DIM) } else { t });
-                            });
-                        };
-                        if events > 0 {
-                            let kinds: Vec<String> = detail
-                                .counts_by_kind
-                                .iter()
-                                .filter(|(k, _)| k.family() == SignalFamily::RecordedEvent)
-                                .map(|(k, c)| format!("{c} {}", k.label()))
-                                .collect();
-                            row(
-                                ui,
-                                style.marker_conflict,
-                                format!("Events: {}", kinds.join(", ")),
-                                false,
-                            );
-                        } else {
-                            row(ui, style.marker_other, "Events: none recorded".into(), true);
-                        }
-                        row(
-                            ui,
-                            style.marker_attention,
-                            if attention > 0 {
-                                format!(
-                                    "Media attention: {} articles, {} outlets",
-                                    detail.total_articles, detail.distinct_outlets
-                                )
-                            } else {
-                                "Media attention: none".into()
-                            },
-                            attention == 0,
-                        );
-                        if alerts > 0 {
-                            row(
-                                ui,
-                                style.marker_alert,
-                                format!("Official alerts: {alerts}"),
-                                false,
-                            );
-                        }
-                        if chatter > 0 {
-                            row(
-                                ui,
-                                style.marker_chatter,
-                                format!("Chatter: {} posts (volume only)", detail.chatter_posts),
-                                false,
-                            );
-                        }
-                        if let Some(h) = detail.headlines.first() {
+                        ui.label(RichText::new(&place.subtitle).small().color(TEXT_DIM));
+                        ui.add_space(4.0);
+                        self.briefing_summary(ui);
+                        if let Some(h) = self.detail.as_ref().and_then(|d| d.headlines.first()) {
                             ui.add_space(4.0);
                             let mut text: String = h.headline.chars().take(110).collect();
                             if h.headline.chars().count() > 110 {
                                 text.push('…');
                             }
                             ui.label(RichText::new(text).italics().color(crate::style::TEXT));
+                            ui.label(
+                                RichText::new(format!(
+                                    "newest · {}",
+                                    super::headlines::attribution(h)
+                                ))
+                                .small()
+                                .color(TEXT_DIM),
+                            );
                         }
-                        if events + attention + alerts + chatter == 0 {
+                        if self.place.briefing.as_ref().is_some_and(|b| b.is_empty()) {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new("Nothing reported here in this time window.")
@@ -398,6 +334,16 @@ impl App {
                             if self.timeline.len != WindowLen::D7 {
                                 widen = ui.button("Widen to 7 days").clicked();
                             }
+                        }
+                        if let Some((name, _)) = &place.country {
+                            ui.add_space(4.0);
+                            whole_country = ui
+                                .button(format!("All of {name} →"))
+                                .on_hover_text(
+                                    "Every record tagged with this country, including \
+                                     country-wide reports that sit at no single hex",
+                                )
+                                .clicked();
                         }
                         ui.add_space(4.0);
                         ui.label(
@@ -416,6 +362,9 @@ impl App {
                 self.sync_window_to_now();
             }
             self.mark_dirty();
+        }
+        if whole_country {
+            self.widen_to_country();
         }
     }
 }

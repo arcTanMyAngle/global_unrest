@@ -10,6 +10,9 @@ use core_types::{EventKind, GeoTemporalEvent, IngestFailure, RegionBucket};
 use daily_digest::{DayDigest, DayKey, DigestFacts};
 use duckdb::{Connection, params};
 
+use crate::briefing::{
+    FamilyHistory, PlaceBriefing, PlaceScope, do_family_history, do_place_briefing,
+};
 use crate::digest::{
     do_digest_days, do_digest_facts, do_load_digest, do_store_digest, prune_stale_digests,
 };
@@ -32,6 +35,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_daily_digest.sql")),
     (4, include_str!("../migrations/0004_signal_families.sql")),
     (5, include_str!("../migrations/0005_coverage_ledger.sql")),
+    (6, include_str!("../migrations/0006_place_briefing.sql")),
 ];
 
 enum Cmd {
@@ -74,9 +78,19 @@ enum Cmd {
         reply: mpsc::Sender<Result<Vec<AlertCell>, StorageError>>,
     },
     RegionDetail {
-        h3_cell: u64,
+        place: PlaceScope,
         window: EpochWindow,
         reply: mpsc::Sender<Result<RegionDetail, StorageError>>,
+    },
+    PlaceBriefing {
+        place: PlaceScope,
+        window: EpochWindow,
+        reply: mpsc::Sender<Result<PlaceBriefing, StorageError>>,
+    },
+    FamilyHistory {
+        place: PlaceScope,
+        until_epoch_s: i64,
+        reply: mpsc::Sender<Result<FamilyHistory, StorageError>>,
     },
     RegionHistory {
         h3_cell: u64,
@@ -84,7 +98,7 @@ enum Cmd {
         reply: mpsc::Sender<Result<Vec<RegionHistoryPoint>, StorageError>>,
     },
     RegionEvents {
-        h3_cell: u64,
+        place: PlaceScope,
         window: EpochWindow,
         offset: usize,
         limit: usize,
@@ -201,6 +215,8 @@ impl Cmd {
             | Cmd::TimelineHistogram { .. }
             | Cmd::AlertCells { .. }
             | Cmd::RegionDetail { .. }
+            | Cmd::PlaceBriefing { .. }
+            | Cmd::FamilyHistory { .. }
             | Cmd::RegionHistory { .. }
             | Cmd::RegionEvents { .. }
             | Cmd::IngestLog { .. }
@@ -419,12 +435,45 @@ impl StorageHandle {
         self.ask(Cmd::AlertCells { window, reply }, rx)
     }
 
-    pub fn region_detail(&self, h3_cell: u64, window: EpochWindow) -> Reply<RegionDetail> {
+    /// The drill-down for a place: a cell (`u64` converts) or a country.
+    pub fn region_detail(
+        &self,
+        place: impl Into<PlaceScope>,
+        window: EpochWindow,
+    ) -> Reply<RegionDetail> {
         let (reply, rx) = mpsc::channel();
+        let place = place.into();
         self.ask(
             Cmd::RegionDetail {
-                h3_cell,
+                place,
                 window,
+                reply,
+            },
+            rx,
+        )
+    }
+
+    /// Per family and per source: count, latest record, and the spike against
+    /// that family's own baseline at this place (`crate::briefing`).
+    pub fn place_briefing(&self, place: PlaceScope, window: EpochWindow) -> Reply<PlaceBriefing> {
+        let (reply, rx) = mpsc::channel();
+        self.ask(
+            Cmd::PlaceBriefing {
+                place,
+                window,
+                reply,
+            },
+            rx,
+        )
+    }
+
+    /// A place's four-family 6-h timeline over the trailing baseline window.
+    pub fn family_history(&self, place: PlaceScope, until_epoch_s: i64) -> Reply<FamilyHistory> {
+        let (reply, rx) = mpsc::channel();
+        self.ask(
+            Cmd::FamilyHistory {
+                place,
+                until_epoch_s,
                 reply,
             },
             rx,
@@ -460,15 +509,16 @@ impl StorageHandle {
     /// titled "events".
     pub fn region_events(
         &self,
-        h3_cell: u64,
+        place: impl Into<PlaceScope>,
         window: EpochWindow,
         offset: usize,
         limit: usize,
     ) -> Reply<RegionEventsPage> {
         let (reply, rx) = mpsc::channel();
+        let place = place.into();
         self.ask(
             Cmd::RegionEvents {
-                h3_cell,
+                place,
                 window,
                 offset,
                 limit,
@@ -699,11 +749,25 @@ fn actor_loop(
                 let _ = reply.send(do_alert_cells(&conn, window));
             }
             Cmd::RegionDetail {
-                h3_cell,
+                place,
                 window,
                 reply,
             } => {
-                let _ = reply.send(do_region_detail(&conn, h3_cell, window));
+                let _ = reply.send(do_region_detail(&conn, &place, window));
+            }
+            Cmd::PlaceBriefing {
+                place,
+                window,
+                reply,
+            } => {
+                let _ = reply.send(do_place_briefing(&conn, &place, window));
+            }
+            Cmd::FamilyHistory {
+                place,
+                until_epoch_s,
+                reply,
+            } => {
+                let _ = reply.send(do_family_history(&conn, &place, until_epoch_s));
             }
             Cmd::RegionHistory {
                 h3_cell,
@@ -713,13 +777,13 @@ fn actor_loop(
                 let _ = reply.send(do_region_history(&conn, h3_cell, until_epoch_s));
             }
             Cmd::RegionEvents {
-                h3_cell,
+                place,
                 window,
                 offset,
                 limit,
                 reply,
             } => {
-                let _ = reply.send(do_region_events(&conn, h3_cell, window, offset, limit));
+                let _ = reply.send(do_region_events(&conn, &place, window, offset, limit));
             }
             Cmd::IngestLog { limit, reply } => {
                 let _ = reply.send(do_ingest_log(&conn, limit));
@@ -913,7 +977,7 @@ mod tests {
         drop(store.query_points(window, None, None, 0.0, false));
         drop(store.alert_cells(window));
         drop(store.ingest(vec![sample_event(1, EventKind::Protest, 10, 0x1)], vec![]));
-        drop(store.region_detail(0x1, window));
+        drop(store.region_detail(0x1_u64, window));
         let wanted = store.query_points(window, None, None, 0.0, false);
         gate.send(()).unwrap();
 
@@ -1110,11 +1174,14 @@ mod tests {
         assert_eq!(b.source_count, 3, "attention-only source count");
         assert_eq!(b.distinct_outlets, 2, "bsky.app and t.me are not outlets");
 
-        // The same split, seen through the inspector.
-        let detail = store.region_detail(100, window).wait().unwrap();
-        assert_eq!(detail.total_articles, 9);
+        // The same split, seen through the inspector. Its one attention row
+        // is GDELT DOC, which the migration marks publisher-origin, so the
+        // place drill-down leaves it out: it says where the outlet is, not
+        // where the story is. Chatter posts still never become articles.
+        let detail = store.region_detail(100_u64, window).wait().unwrap();
+        assert_eq!(detail.total_articles, 0);
         assert_eq!(detail.chatter_posts, 59);
-        assert_eq!(detail.distinct_outlets, 2);
+        assert_eq!(detail.distinct_outlets, 0);
 
         // And through the histogram the timeline strip lanes on family.
         let hist = store.timeline_histogram().wait().unwrap();

@@ -140,7 +140,7 @@ impl App {
             self.map_queries.buckets.want();
             self.map_queries.points.want();
             self.map_queries.alerts.want();
-            if self.selected_cell.is_some() {
+            if self.place.selected.is_some() {
                 // The window moved under the existing page, so the old
                 // offset no longer points at the same rows.
                 self.ledger_offset = 0;
@@ -177,9 +177,9 @@ impl App {
             && self.pending_ledger.is_none()
         {
             self.map_queries.region_owed = false;
-            if let Some(cell) = self.selected_cell {
+            if self.place.selected.is_some() {
                 self.stats.note("region");
-                self.fire_region_queries(cell, window);
+                self.fire_region_queries(window);
             }
         }
         // Read ahead only once the map itself has rested with nothing left

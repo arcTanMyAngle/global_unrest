@@ -115,7 +115,9 @@ the role but has no location at all (`LocationPrecision::Unlocated`): it is
 attention without a place, so it never renders as a point or shades a region
 (docs/DATA_MODEL.md precision contract). Until the GDELT geography work lands, **`PublisherOrigin`
 records are excluded from the spatial attention layer** and Daily Events calls
-them publisher-origin coverage. A map that shades the publisher's country and
+them publisher-origin coverage. They are also left out of `family_buckets` and
+`family_baselines` and of every place briefing, which reports how many it left
+out instead. A map that shades the publisher's country and
 calls it attention for that place is wrong, and labelling it honestly is
 cheaper than leaving it wrong while a spike runs.
 

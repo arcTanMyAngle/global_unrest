@@ -10,6 +10,7 @@
 //! owns its database exclusively through M3 (docs/ARCHITECTURE.md).
 
 mod actor;
+mod briefing;
 mod digest;
 mod ingest;
 mod queries;
@@ -20,6 +21,10 @@ mod test_support;
 mod types;
 
 pub use actor::{Reply, StorageHandle};
+pub use briefing::{
+    BRIEFING_FAMILIES, FamilyBrief, FamilyHistory, FamilyHistoryPoint, FamilySpike, PlaceBriefing,
+    PlaceScope, SourceBrief,
+};
 pub use ingest::partition_normalized;
 pub use settings::SettingsDb;
 pub use types::{

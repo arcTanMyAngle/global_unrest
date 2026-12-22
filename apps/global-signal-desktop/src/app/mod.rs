@@ -29,6 +29,7 @@ mod bench;
 mod filters;
 mod layers;
 mod map_queries;
+mod place;
 mod poll;
 mod prefetch;
 mod requery;
@@ -148,8 +149,10 @@ pub struct App {
     /// panel never issues a storage query.
     pub top_movers: Vec<(analytics::Mover, Vec<u32>)>,
 
+    /// The selected place's hex, for the map outline; `None` for a country
+    /// or no selection. The place itself is `place.selected`.
     pub selected_cell: Option<u64>,
-    pub selected_label: Option<String>,
+    pub place: place::PlaceView,
     /// A marker the user clicked on the map, pinned as a source/outlet popup
     /// over the point (UI/UX item 1b). Cleared when a click lands elsewhere.
     pub pinned_marker: Option<PinnedMarker>,
@@ -260,6 +263,7 @@ impl App {
             .map_err(|e| anyhow::anyhow!("basemap: {e}"))?;
         let countries = CountryIndex::from_geojson_str(NE_COUNTRIES)
             .map_err(|e| anyhow::anyhow!("country index: {e}"))?;
+        let place_view = place::PlaceView::new(&countries)?;
 
         let data_dir = data_dir();
         tracing::info!(dir = %data_dir.display(), "data directory");
@@ -385,7 +389,7 @@ impl App {
             heat_res: core_types::H3_RESOLUTION,
             top_movers: Vec::new(),
             selected_cell: None,
-            selected_label: None,
+            place: place_view,
             pinned_marker: None,
             pending_history: None,
             region_history: Vec::new(),
@@ -618,41 +622,11 @@ impl App {
         self.pending_export = Some(self.store.export_parquet(dir));
     }
 
-    /// Fire the two cell-scoped inspector queries (docs/VISUALIZATION.md V2
-    /// item 7). Both go through `Reply<T>` like every other query — the UI
-    /// thread polls them per frame and never blocks on storage.
-    fn fire_region_queries(&mut self, cell: u64, window: EpochWindow) {
-        self.pending_detail = Some(self.store.region_detail(cell, window));
-        // History ends at the window end, so scrubbing back in time shows the
-        // baseline as it stood then rather than as it stands now.
-        let span_start =
-            window.1 - i64::from(analytics::weights::BASELINE_WINDOW_DAYS) * SECS_PER_DAY;
-        self.history_span = Some((span_start, window.1));
-        self.pending_history = Some(self.store.region_history(cell, window.1));
-        self.pending_ledger =
-            Some(
-                self.store
-                    .region_events(cell, window, self.ledger_offset, LEDGER_PAGE_SIZE),
-            );
-    }
-
-    /// Jump the ledger to a new page offset and re-query just that page.
     /// Record that the reading guide has been dismissed, so it stops opening
     /// on launch. A failure here only costs one extra showing next run.
     pub fn mark_how_to_read_seen(&mut self) {
         if let Err(e) = self.settings.set(crate::how_to_read::SEEN_KEY, &true) {
             tracing::warn!("saving how-to-read flag: {e}");
-        }
-    }
-
-    pub fn set_ledger_offset(&mut self, offset: usize) {
-        self.ledger_offset = offset;
-        if let (Some(cell), Some(window)) = (self.selected_cell, self.current_window()) {
-            self.pending_ledger =
-                Some(
-                    self.store
-                        .region_events(cell, window, self.ledger_offset, LEDGER_PAGE_SIZE),
-                );
         }
     }
 
@@ -800,11 +774,8 @@ impl App {
     /// happens if the cell has no derivable center, so the inspector works
     /// even when the map cannot move.
     pub fn select_and_fly(&mut self, cell: u64) {
-        let center = geo_utils::cell_center_lonlat(cell).ok();
-        self.select_cell(cell, center);
-        if let Some((lon, lat)) = center {
-            self.map.fly_to(lon, lat);
-        }
+        let area = self.place.gazetteer.area(&self.countries, cell, None);
+        self.select_place(area, true);
     }
 
     /// Space plays/pauses the timeline, arrows step the window one bucket,
@@ -842,7 +813,7 @@ impl App {
                 self.pinned_marker = None;
             } else if self.region_popover {
                 self.region_popover = false;
-            } else if self.selected_cell.is_some() {
+            } else if self.place.selected.is_some() {
                 self.clear_selection();
             }
         }
@@ -850,25 +821,18 @@ impl App {
 
     pub fn clear_selection(&mut self) {
         self.selected_cell = None;
+        self.place.selected = None;
+        self.place.briefing = None;
+        self.place.history = None;
         self.detail = None;
         self.region_popover = false;
     }
 
+    /// A map click: select the hex that was clicked, named for what it is
+    /// ("Area around Paris"), never for the whole country it sits in.
     pub fn select_cell(&mut self, cell: u64, lonlat: Option<(f64, f64)>) {
-        self.region_popover = true;
-        self.selected_cell = Some(cell);
-        self.detail = None;
-        self.region_history.clear();
-        self.ledger = None;
-        self.ledger_offset = 0;
-        self.selected_label = lonlat.and_then(|(lon, lat)| {
-            self.countries
-                .country_at(lon, lat)
-                .map(|c| format!("{} ({})", c.name, c.iso_a3))
-        });
-        if let Some(window) = self.current_window() {
-            self.fire_region_queries(cell, window);
-        }
+        let area = self.place.gazetteer.area(&self.countries, cell, lonlat);
+        self.select_place(area, false);
     }
 }
 
@@ -880,6 +844,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_async();
+        self.poll_place();
         self.poll_tiles(&ctx);
         self.advance_playback(&ctx);
         self.bench_tick(&ctx);

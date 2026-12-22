@@ -218,6 +218,20 @@ impl MapView {
         });
     }
 
+    /// Fly to (`lon`, `lat`) framing about `width_deg` degrees of longitude:
+    /// a country gets its whole width, a city the default close zoom. Unlike
+    /// [`Self::fly_to`] this may zoom out: searching a country after looking
+    /// at one of its cities should show the country.
+    pub fn fly_to_width(&mut self, lon: f64, lat: f64, width_deg: f64) {
+        self.fly_to(lon, lat);
+        let width_px = f64::from(self.last_rect.width());
+        if let Some(f) = &mut self.flight
+            && width_px > 1.0
+        {
+            f.to_deg_per_px = (width_deg / width_px).max(FLY_DEG_PER_PX);
+        }
+    }
+
     /// Screen position of (`lon`, `lat`) in the last painted frame, taking the
     /// world copy nearest the view centre; `None` when it is off screen.
     pub fn project(&self, lon: f64, lat: f64) -> Option<Pos2> {

@@ -86,6 +86,7 @@ tiles-live = ["dep:zune-jpeg"]
 [dependencies]
 analytics.workspace = true
 anyhow.workspace = true
+chatter.workspace = true
 chrono.workspace = true
 core-types.workspace = true
 daily-digest.workspace = true

@@ -433,7 +433,7 @@ parents via `geo_utils::cell_parent` at display time). Carries:
 - `schema_version(version, applied_at)` — migration ledger. Migrations are
   applied by version from `crates/storage/migrations/`: `0001_init`,
   `0002_scores`, `0003_daily_digest`, `0004_signal_families`,
-  `0005_coverage_ledger`.
+  `0005_coverage_ledger`, `0006_place_briefing`.
 - `storage_meta(key, value)` — small durable flags owned by the store itself,
   currently `derived_rebuild_required`. A migration that invalidates derived
   rows sets it rather than rebuilding inline; `StorageHandle::open` performs
@@ -483,6 +483,9 @@ parents via `geo_utils::cell_parent` at display time). Carries:
   must be a row, not a schema migration, and `family_baselines` is the shape
   the silence-zone work needs (one baseline per family per cell per slot,
   rather than one combined number that cannot say which signal went quiet).
+  **Publisher-origin rows are left out of both** (a GDELT DOC article sits at
+  its publisher's country, not the story's), so a family's baseline only ever
+  measures records that are about that place.
 - `ingest_log` — one row per failed/refused record: source, reason, raw
   excerpt, timestamp. Normalization failures are never silently dropped.
 - `coverage_ledger` — one row per GDELT fetch *attempt* (`doc`, `events`,
@@ -537,6 +540,45 @@ GKG/Events windows are the immutable 15-minute files (filename = window, ETag
 = content hash), and DOC rows exist because of the measured 429/truncation
 behaviour (docs/adr/0002-gdelt-gkg-over-geo.md). The GKG backfill driver reads the `ok`
 windows to decide what still needs fetching.
+
+### Migration 0006 — place briefing
+
+Adds `idx_events_country ON events (country_iso)`, because a country briefing
+filters on it. Non-unique, so retention `DELETE`s keep working; the source
+purge's table swap recreates it alongside `idx_events_ts` and
+`idx_events_cell`. It also sets `derived_rebuild_required`, because the
+family tables now leave out publisher-origin rows and existing rows were
+built with them.
+
+### Place-scoped reads (`crates/storage/src/briefing.rs`)
+
+A `PlaceScope` is either `Cell(h3)` (a map click, or the hex a city sits in)
+or `Country(iso_a3)` (every record whose `country_iso` matches, which is the
+only way country-precision records join their country's city records).
+`PlaceScope::country` refuses empty, `UNK`, and non-alphabetic codes, so a
+country scope can never match the records that have no country.
+
+- `place_briefing(place, window)` returns the four briefed families
+  (`MediaAttention`, `RecordedEvent`, `OfficialAlert`, `Chatter`, in that
+  order, even when empty). Each has exact `records` and `volume` in its own
+  unit, its latest timestamp, a per-source breakdown, and a `FamilySpike`.
+  The spike is `observed` (that family's `family_buckets` over the place's
+  hexes in the window) against `expected` (the sum of the same hexes'
+  `family_baselines` medians, one per window bucket by time of day), with
+  `sample_days` deciding cold start. A country's hexes are the hexes its
+  records sit in. The briefing also lists admin-1 names and the count of
+  publisher-origin rows it left out.
+- `family_history(place, until)` is the same family tables over the trailing
+  28 days: one row per (6-h bucket, family).
+- `region_detail` and `region_events` take a `PlaceScope` too (a bare `u64`
+  converts to a cell). Detail counts per kind, articles and chatter posts are
+  exact; headlines, themes, outlets and links come from the newest 5,000 rows
+  (`rows_scanned`, `truncated`), ordered by time rather than volume, at most
+  15 headlines per family. `HeadlineRow` carries `source`, `urls`,
+  `location_role` and `admin1`. Composed cell scores are `None` for a country:
+  per-hex scores do not add up.
+
+Every place-scoped read excludes `location_role = 'publisher_origin'`.
 
 ## Daily Events cache
 

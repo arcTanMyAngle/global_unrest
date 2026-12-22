@@ -2495,6 +2495,7 @@ version = "1.0.0"
 dependencies = [
  "analytics",
  "anyhow",
+ "chatter",
  "chrono",
  "core-types",
  "daily-digest",
