@@ -555,6 +555,9 @@ pub(crate) fn do_region_detail(
     let mut theme_counts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut outlets: HashSet<String> = HashSet::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
+    // GKG writes one row per map cell an article names, so a country's rows
+    // repeat an article once per cell; list each article once per family.
+    let mut seen_headlines: HashSet<(SignalFamily, String)> = HashSet::new();
     let mut per_family: std::collections::HashMap<SignalFamily, usize> =
         std::collections::HashMap::new();
     let mut conf_sum = 0.0f64;
@@ -619,6 +622,7 @@ pub(crate) fn do_region_detail(
         let taken = per_family.entry(family).or_insert(0);
         if let Some(headline) = headline
             && *taken < MAX_HEADLINES_PER_FAMILY
+            && seen_headlines.insert((family, urls.first().unwrap_or(&headline).clone()))
         {
             *taken += 1;
             detail.headlines.push(HeadlineRow {

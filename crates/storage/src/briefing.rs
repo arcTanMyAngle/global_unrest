@@ -715,6 +715,32 @@ mod tests {
     }
 
     #[test]
+    fn country_drilldown_lists_an_article_once_across_its_cells() {
+        let store = open_mem();
+        // One article that names two French cities: one row per cell.
+        let mut paris = at(
+            1,
+            EventKind::NewsAttention,
+            SourceId::Gdelt,
+            PARIS,
+            "FRA",
+            0,
+        );
+        paris.urls = vec!["https://news.example/one".into()];
+        let mut lyon = at(2, EventKind::NewsAttention, SourceId::Gdelt, LYON, "FRA", 0);
+        lyon.urls = vec!["https://news.example/one".into()];
+        store.ingest(vec![paris, lyon], vec![]).wait().unwrap();
+        let window = (day0(), day0() + 86_400);
+
+        let d = store
+            .region_detail(PlaceScope::Country("FRA".into()), window)
+            .wait()
+            .unwrap();
+        assert_eq!(d.headlines.len(), 1);
+        assert_eq!(d.rows_scanned, 2, "both rows still count");
+    }
+
+    #[test]
     fn country_scope_rejects_codes_that_name_no_country() {
         assert_eq!(
             PlaceScope::country(" deu "),

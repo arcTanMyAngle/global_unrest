@@ -574,7 +574,9 @@ country scope can never match the records that have no country.
   converts to a cell). Detail counts per kind, articles and chatter posts are
   exact; headlines, themes, outlets and links come from the newest 5,000 rows
   (`rows_scanned`, `truncated`), ordered by time rather than volume, at most
-  15 headlines per family. `HeadlineRow` carries `source`, `urls`,
+  15 headlines per family, each article once per family (by its first URL,
+  else its headline: GKG writes one row per cell an article names).
+  `HeadlineRow` carries `source`, `urls`,
   `location_role` and `admin1`. Composed cell scores are `None` for a country:
   per-hex scores do not add up.
 
