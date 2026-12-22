@@ -204,13 +204,13 @@ powershell -ExecutionPolicy Bypass -File scripts/build-queue.ps1 -Status
 - `build-queue.ps1 -Serve -DryRun` logs each job's command lines without
   running them.
 - A failed job's done record gets a one-line `headline` from
-  `scripts/npu-summarize.py`, run after cargo exits and capped at 60 s. It
-  tries exact regexes first (rustc errors, panics, failed tests) and otherwise
+  `scripts/experimental/npu-summarize.py`, run after cargo exits and capped
+  at 60 s. It tries exact regexes first (rustc errors, panics, failed tests) and otherwise
   asks a small local model on the NPU (`[npu] ...`, about 9 s); `-Wait`
   prints it before the tail. It is skipped when `target\npu\venv` is missing.
 - Recreate that venv with `uv venv --python 3.12 target\npu\venv`, then
   `uv pip install --python target\npu\venv\Scripts\python.exe openvino-genai huggingface_hub`,
-  then `target\npu\venv\Scripts\python.exe scripts\npu-setup.py`.
+  then `target\npu\venv\Scripts\python.exe scripts\experimental\npu-setup.py`.
 
 ## Retention profiling harness
 

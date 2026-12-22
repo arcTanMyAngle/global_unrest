@@ -22,8 +22,7 @@ optional and versioned normally.
 | M9, M9.1 A4 | The signal-family contract (below) and the GDELT coverage ledger with a bounded GKG backfill. |
 | UI polish | In-app key setup, plain-language map controls, Natural Earth label anchors, left sidebar, visible Media failures, on-map source popup. |
 | v1.0.0 | Released 2026-12-20 (tag dated 2026-12-19). |
-| UI rework (post-1.0, Unreleased) | Clickable map popovers, one-bar timeline, compact inspector, three-page first-run guide, Settings checklist, simpler Media and Daily Events pages. |
-| Build queue (post-1.0) | One serial, low-priority builder for parallel agent sessions ([DEVELOPMENT.md](DEVELOPMENT.md#build-queue)). |
+| Unreleased (post-1.0) | UI rework and the agent build queue; see [CHANGELOG.md](../CHANGELOG.md) Unreleased. |
 
 ### M9: Truth — the signal contract
 
@@ -43,9 +42,7 @@ fixed, and the Dependabot backlog of that time (#8, #9, #14, #17, #19) was
 cleared. Correctness items F1–F5 shipped in the release; see
 [CHANGELOG.md](../CHANGELOG.md).
 
-Since 1.0, the UI rework (clickable map, timeline, inspector, first-run
-guide, Settings checklist, Media and Daily Events pages) and the build queue
-for parallel agent sessions have landed on `main` under Unreleased.
+Post-1.0 work on `main` is listed under Unreleased in CHANGELOG.md.
 
 ## Open operational items
 

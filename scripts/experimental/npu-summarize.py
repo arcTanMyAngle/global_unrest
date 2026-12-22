@@ -2,7 +2,7 @@
 the local NPU model only for logs regex can't read. Never sends anything off
 the machine. Run with target/npu/venv (see docs/DEVELOPMENT.md)."""
 import re, sys, pathlib
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODEL = ROOT / "target" / "npu" / "models" / "Qwen2.5-1.5B-Instruct-int4-ov"
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 lines = text.splitlines()
