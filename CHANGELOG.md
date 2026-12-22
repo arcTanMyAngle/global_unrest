@@ -10,6 +10,13 @@ project with no published crate API to stabilize against.
 
 ### Changed
 
+- **GDELT GKG is on by default.** News attention now shades the places that
+  conflict, protest, disaster, health-emergency, political-crisis, outage,
+  crime and terror stories name, rather than every place any article names.
+  A theme allowlist, a recurrence check and a tone check keep about one
+  article in six. Each article counts once per map cell, and GKG records now
+  carry their headline. GKG downloads about 470 MB a day.
+
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a
   region lists each family on its own line, never a combined total. Esc

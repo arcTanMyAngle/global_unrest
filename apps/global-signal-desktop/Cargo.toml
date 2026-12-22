@@ -17,6 +17,7 @@ default = [
     "wikipedia-live",
     "noaa-live",
     "ioda-live",
+    "gkg-live",
     "bluesky-live",
     "telegram-live",
     "gemini-live",
@@ -64,10 +65,10 @@ video-embed = ["dep:wry"]
 # because the page and its types are built either way — the feature adds only
 # the network half, so a build without it shows an honest "search unavailable".
 media-live = ["media-search/live"]
-# GKG 2.1 story-location attention (M9.1): opt-in, off by default. `source-gdelt`
-# is not optional, so this is a pure cfg switch that adds the GKG ingest leg on
-# top of the always-on DOC + Events legs — ~470 MB/day of download when on,
-# which is why it is deliberately absent from `default`.
+# GKG 2.1 story-location attention (M9.1): the desktop's default attention
+# feed. `source-gdelt` is not optional, so this is a pure cfg switch that adds
+# the GKG ingest leg beside the Events leg. Costs ~470 MB/day of download
+# (one 2.5-7.8 MB file per 15 minutes); a build without it keeps Events only.
 gkg-live = []
 # NASA GIBS slippy-tile basemap (docs/BASEMAP.md Phase 2). The toggle itself is
 # off by default, so enabling the feature adds no traffic until the user turns

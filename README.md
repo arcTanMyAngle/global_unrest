@@ -87,7 +87,7 @@ synthetic data.
 | Evidence inspection | Available | Per-region score components, source links and video candidates, source-shaped markers, legend, top movers, sparklines, and a paged event ledger. |
 | NOAA alert layer | Available | A US NWS weather-alert overlay separated visually from unrest signals, with graticule, country labels, and an in-app reading guide. |
 | Terrain imagery | Optional, off by default | Static NASA GIBS shaded-relief tiles composited under the data layers. Orientation only — never a record layer. Downloads the map area you look at, session-only (no disk). |
-| GDELT | Live | Global news metadata and CAMEO event records, plus opt-in GKG story-location attention (`gkg-live`). Coverage is not confirmation. |
+| GDELT | Live | Global news metadata and CAMEO event records, plus GKG story-location attention: the places conflict, protest, disaster, health-emergency, political-crisis, outage, crime and terror coverage names, filtered by theme and tone. GKG downloads ~470 MB/day; build without `gkg-live` to skip it. Coverage is not confirmation. |
 | UCDP GED | Live with free token | Curated georeferenced conflict events (yearly freeze plus monthly candidates). |
 | Wikipedia current events | Live, keyless | The day-by-day summary Wikipedia editors keep on Portal:Current events — armed conflicts, attacks, disasters, and other events, each tied to its ongoing story (for example the Myanmar civil war). Each item shades its country; it never draws a point. One-line summaries only; CC BY-SA 4.0. |
 | City crime | Live, keyless | Daily police-recorded crime totals for San Francisco, Seattle, Austin, and Dallas from each city's open-data portal, drawn as lime hexagons at city hall. City-wide counts by broad group (violent, property, drugs, other) — never individual incidents, and never part of unrest scores. |
@@ -127,7 +127,7 @@ synthetic data.
 
 | Source | Normal cadence | Important limit |
 |---|---:|---|
-| GDELT | 15 minutes | Upstream DOC, Events, and (opt-in) GKG feeds can be partial, delayed, or unavailable. |
+| GDELT | 15 minutes | Upstream DOC, Events, and GKG feeds can be partial, delayed, or unavailable. |
 | NOAA/NWS | 10 minutes | US and territories only; zone-only alerts are not mapped. |
 | IODA | 15 minutes | Country precision only; never rendered as a point. |
 | UCDP GED | 24 hours | Requires a free personal access token (`UCDP_ACCESS_TOKEN`); 5,000 requests/day upstream. |

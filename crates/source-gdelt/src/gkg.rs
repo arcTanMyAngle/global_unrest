@@ -5,10 +5,13 @@
 //! with per-mention precision. See `docs/adr/0002-gdelt-gkg-over-geo.md` and the A2 finding
 //! for why this replaces the GEO 2.0 aggregate (which no longer exists).
 //!
-//! Each row is one article; each distinct (article, place) mention becomes one
-//! [`EventKind::NewsAttention`] record with
-//! [`LocationRole::MentionedPlace`], so attention shades the places a story is
-//! *about* rather than the outlet's country. Country-type mentions carry
+//! Each row is one article. Only articles that pass the civic-attention gate
+//! in [`crate::gkg_themes`] (theme allowlist, recurrence, tone) are kept; the
+//! rest are skipped, not failed. A kept article becomes one
+//! [`EventKind::NewsAttention`] record with [`LocationRole::MentionedPlace`]
+//! per H3 cell it mentions, so attention shades the places a story is
+//! *about* rather than the outlet's country, and an article that names a city
+//! three ways still counts once there. Country-type mentions carry
 //! centroid coordinates and are emitted at [`LocationPrecision::Country`] —
 //! they shade a region, never render as a point (docs/SIGNAL_MODEL.md).
 //!
@@ -27,19 +30,63 @@ use core_types::{
     SignalFamily, SourceId, event_id,
 };
 
-use crate::{country, events};
+use crate::{country, events, gkg_themes};
 
-/// GKG 2.1 rows are tab-separated with 25 columns; these are the 0-based
-/// indices this module reads (from the GKG 2.1 codebook):
+/// GKG 2.1 rows are tab-separated with 27 columns; these are the 0-based
+/// indices this module reads (from the GKG 2.1 codebook, checked against the
+/// committed live sample in `tests/data/spike-a2/gkg_sample.csv`).
 const COL_GKGRECORDID: usize = 0;
 const COL_DATE: usize = 1;
 const COL_SOURCECOMMONNAME: usize = 3;
 const COL_DOCUMENTIDENTIFIER: usize = 4;
 const COL_THEMES: usize = 7;
+const COL_V2ENHANCEDTHEMES: usize = 8;
 const COL_V2ENHANCEDLOCATIONS: usize = 10;
-const COL_V2EXTRASXML: usize = 23;
-/// Minimum column count for a well-formed row (indices 0..=23).
-const MIN_COLUMNS: usize = 24;
+const COL_V15TONE: usize = 15;
+/// `V2ExtrasXML`, the last column. An earlier revision read index 23
+/// (`V2.1AllNames`), so live rows never yielded a headline.
+const COL_V2EXTRASXML: usize = 26;
+/// Minimum column count for a well-formed row (indices 0..=26).
+const MIN_COLUMNS: usize = 27;
+
+/// GKG `V1.5TONE`: seven comma-separated document-level scores. Tone is a
+/// property of the article, like its themes, never of one place it names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tone {
+    /// Positive minus negative score, −100..+100 (news sits mostly in ±10).
+    pub tone: f64,
+    /// Share of words with positive emotional connotation (0–100).
+    pub positive: f64,
+    /// Share of words with negative emotional connotation (0–100).
+    pub negative: f64,
+    /// How emotionally charged the text is, either way.
+    pub polarity: f64,
+    /// Share of active words.
+    pub activity_density: f64,
+    /// Share of pronouns.
+    pub self_group_density: f64,
+    /// Words in the article.
+    pub word_count: u32,
+}
+
+/// Parse `V1.5TONE`; `None` when the field is missing or malformed.
+pub fn parse_tone(field: &str) -> Option<Tone> {
+    let mut parts = field.split(',').map(str::trim);
+    let mut next = || parts.next()?.parse::<f64>().ok();
+    let tone = Tone {
+        tone: next()?,
+        positive: next()?,
+        negative: next()?,
+        polarity: next()?,
+        activity_density: next()?,
+        self_group_density: next()?,
+        word_count: {
+            let w = next()?;
+            (w.is_finite() && w >= 0.0).then_some(w as u32)?
+        },
+    };
+    tone.tone.is_finite().then_some(tone)
+}
 
 /// The GKG export URL among the `lastupdate.txt` dump refs (`*.gkg.csv.zip`).
 /// `lastupdate.txt` lists all three 15-minute dumps (Events, Mentions, GKG);
@@ -64,9 +111,10 @@ pub fn window_url(window_start: i64) -> String {
 
 /// Normalize one GKG row into zero or more attention records.
 ///
-/// Returns one record per distinct (article, place) mention, `Ok(vec![])` for
-/// a row with no usable locations (skipped, not a failure — ~21% of rows have
-/// no location field), or `Err` for a genuinely malformed row.
+/// Returns one record per H3 cell the article mentions, or `Ok(vec![])` for
+/// a row that is skipped rather than failed: off-topic by the
+/// [`gkg_themes::admits`] gate (most rows), or with no usable locations
+/// (~21% of rows have no location field). `Err` is a genuinely malformed row.
 pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
     let cols: Vec<&str> = row.split('\t').collect();
     if cols.len() < MIN_COLUMNS {
@@ -86,8 +134,12 @@ pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
     let doc_url = get(COL_DOCUMENTIDENTIFIER);
     let headline = extract_page_title(get(COL_V2EXTRASXML));
     let themes = document_themes(get(COL_THEMES));
+    let tone = parse_tone(get(COL_V15TONE));
+    if !gkg_themes::admits(&themes, get(COL_V2ENHANCEDTHEMES), tone.map(|t| t.tone)) {
+        return Ok(Vec::new());
+    }
 
-    let mentions = parse_mentions(get(COL_V2ENHANCEDLOCATIONS));
+    let mentions = per_cell(parse_mentions(get(COL_V2ENHANCEDLOCATIONS)))?;
     if mentions.is_empty() {
         return Ok(Vec::new());
     }
@@ -104,16 +156,9 @@ pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
     };
 
     let mut out = Vec::with_capacity(mentions.len());
-    for (i, mention) in mentions.into_iter().enumerate() {
-        let h3_cell =
-            geo_utils::cell_for_latlon(mention.lat, mention.lon, H3_RESOLUTION).map_err(|e| {
-                NormalizeError::InvalidValue {
-                    field: "v2enhancedlocations",
-                    detail: format!("h3 assignment failed: {e}"),
-                }
-            })?;
-        // `GKGRECORDID` alone collides across one article's mentions, so the
-        // per-mention index makes the event id (and its derived `id`) unique.
+    for (i, (h3_cell, mention)) in mentions.into_iter().enumerate() {
+        // `GKGRECORDID` alone collides across one article's cells, so the
+        // per-cell index makes the event id (and its derived `id`) unique.
         let source_event_id = format!("{record_id}#{i}");
         let ev = GeoTemporalEvent {
             id: event_id(SourceId::Gdelt, &source_event_id),
@@ -132,8 +177,8 @@ pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
             country_iso: mention.country_iso,
             admin1: mention.admin1,
             h3_cell,
-            // One record per (article, place) mention; attention volume is
-            // therefore counted in article-place mentions (docs/DATA_MODEL.md).
+            // One record per (article, H3 cell); attention volume is
+            // therefore counted in article-cell mentions (docs/DATA_MODEL.md).
             volume_count: 1,
             distinct_source_count: 1,
             severity: None,
@@ -143,6 +188,30 @@ pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
         };
         ev.validate()?;
         out.push(ev);
+    }
+    Ok(out)
+}
+
+/// Collapse an article's mentions to one per H3 cell, in first-seen order,
+/// keeping the finest precision named there: an article that names
+/// "Kharkiv" and "Kharkiv Oblast" in one cell is one record at city
+/// precision. Distinct coordinates in the same cell would otherwise count the
+/// same article several times in that cell.
+fn per_cell(mentions: Vec<Mention>) -> Result<Vec<(u64, Mention)>, NormalizeError> {
+    let mut out: Vec<(u64, Mention)> = Vec::with_capacity(mentions.len());
+    for mention in mentions {
+        let cell =
+            geo_utils::cell_for_latlon(mention.lat, mention.lon, H3_RESOLUTION).map_err(|e| {
+                NormalizeError::InvalidValue {
+                    field: "v2enhancedlocations",
+                    detail: format!("h3 assignment failed: {e}"),
+                }
+            })?;
+        match out.iter_mut().find(|(c, _)| *c == cell) {
+            Some((_, kept)) if mention.precision > kept.precision => *kept = mention,
+            Some(_) => {}
+            None => out.push((cell, mention)),
+        }
     }
     Ok(out)
 }
@@ -248,7 +317,7 @@ fn document_themes(field: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// Build a 24-column GKG row with only the fields this module reads.
+    /// Build a 27-column GKG row with only the fields this module reads.
     fn row(fields: &[(usize, &str)]) -> String {
         let mut cols = vec![""; MIN_COLUMNS];
         for (i, v) in fields {
@@ -257,34 +326,44 @@ mod tests {
         cols.join("\t")
     }
 
+    /// An on-topic article: two specific themes, recurring, negative tone.
     fn article_fields() -> Vec<(usize, &'static str)> {
         vec![
             (COL_GKGRECORDID, "20260819041500-3"),
             (COL_DATE, "20260819041500"),
-            (COL_SOURCECOMMONNAME, "999thepoint.com"),
+            (COL_SOURCECOMMONNAME, "regionalwire.example"),
             (
                 COL_DOCUMENTIDENTIFIER,
-                "https://999thepoint.com/ixp/48/p/king-soopers-credit-card-ending/",
+                "https://regionalwire.example/2026/08/19/flood-evacuations/",
             ),
             (
                 COL_THEMES,
-                "TAX_FNCACT;NATURAL_DISASTER_CHILL;TAX_ECON_PRICE",
+                "TAX_FNCACT;NATURAL_DISASTER_FLOODING;EVACUATION;NATURAL_DISASTER_FLOOD",
             ),
             (
+                COL_V2ENHANCEDTHEMES,
+                "NATURAL_DISASTER_FLOODING,40;EVACUATION,212;NATURAL_DISASTER_FLOOD,530;TAX_FNCACT,90",
+            ),
+            (COL_V15TONE, "-5.21,1.02,6.23,7.25,24.1,0.4,412"),
+            (
                 COL_V2EXTRASXML,
-                "<PAGE_TITLE>King Soopers Credit Card Ending</PAGE_TITLE><PAGE_LINKS>https://k99.com/</PAGE_LINKS>",
+                "<PAGE_TITLE>Floodwaters force evacuations across the region</PAGE_TITLE><PAGE_LINKS>https://regionalwire.example/</PAGE_LINKS>",
             ),
         ]
     }
 
+    fn with_locations(locations: &'static str) -> String {
+        let mut fields = article_fields();
+        fields.push((COL_V2ENHANCEDLOCATIONS, locations));
+        row(&fields)
+    }
+
     #[test]
     fn city_mention_normalizes_as_mentioned_place_attention() {
-        let mut fields = article_fields();
-        fields.push((
-            COL_V2ENHANCEDLOCATIONS,
+        let evs = normalize(&with_locations(
             "4#Toowoomba, Queensland, Australia#AS#AS04#154695#-27.5606#151.954#-1605321#4031",
-        ));
-        let evs = normalize(&row(&fields)).unwrap();
+        ))
+        .unwrap();
         assert_eq!(evs.len(), 1);
         let e = &evs[0];
         assert_eq!(e.family, SignalFamily::MediaAttention);
@@ -297,16 +376,21 @@ mod tests {
         assert_eq!(e.source_event_id, "20260819041500-3#0");
         assert_eq!(
             e.headline.as_deref(),
-            Some("King Soopers Credit Card Ending")
+            Some("Floodwaters force evacuations across the region")
         );
         assert_eq!(
             e.themes,
-            vec!["tax_fncact", "natural_disaster_chill", "tax_econ_price"]
+            vec![
+                "tax_fncact",
+                "natural_disaster_flooding",
+                "evacuation",
+                "natural_disaster_flood"
+            ]
         );
-        assert_eq!(e.outlet_domains, vec!["999thepoint.com"]);
+        assert_eq!(e.outlet_domains, vec!["regionalwire.example"]);
         assert_eq!(
             e.urls,
-            vec!["https://999thepoint.com/ixp/48/p/king-soopers-credit-card-ending/"]
+            vec!["https://regionalwire.example/2026/08/19/flood-evacuations/"]
         );
         assert_eq!(e.volume_count, 1);
         assert_eq!(e.distinct_source_count, 1);
@@ -314,13 +398,48 @@ mod tests {
     }
 
     #[test]
-    fn country_mention_shades_and_never_renders_as_point() {
+    fn off_topic_retail_article_is_skipped() {
+        // The committed spike sample's supermarket story: GKG tagged it
+        // NATURAL_DISASTER_CHILL, which once let it in as civic attention.
+        let r = row(&[
+            (COL_GKGRECORDID, "20260819041500-4"),
+            (COL_DATE, "20260819041500"),
+            (
+                COL_THEMES,
+                "TAX_FNCACT;NATURAL_DISASTER_CHILL;TAX_ECON_PRICE",
+            ),
+            (
+                COL_V2ENHANCEDTHEMES,
+                "TAX_FNCACT,10;NATURAL_DISASTER_CHILL,300;TAX_ECON_PRICE,500",
+            ),
+            (COL_V15TONE, "4.46,5.51,1.04,6.56,31.2,4.19,355"),
+            (
+                COL_V2ENHANCEDLOCATIONS,
+                "2#Colorado, United States#US#USCO##39.0646#-105.327#CO#13",
+            ),
+            (
+                COL_V2EXTRASXML,
+                "<PAGE_TITLE>King Soopers Credit Card Ending</PAGE_TITLE>",
+            ),
+        ]);
+        assert!(normalize(&r).unwrap().is_empty());
+    }
+
+    #[test]
+    fn on_topic_article_with_positive_tone_is_skipped() {
         let mut fields = article_fields();
+        fields.retain(|(i, _)| *i != COL_V15TONE);
+        fields.push((COL_V15TONE, "2.10,4.0,1.9,5.9,20.0,1.0,300"));
         fields.push((
             COL_V2ENHANCEDLOCATIONS,
             "1#United States#US#US##39.5#-98.35#US#0",
         ));
-        let evs = normalize(&row(&fields)).unwrap();
+        assert!(normalize(&row(&fields)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn country_mention_shades_and_never_renders_as_point() {
+        let evs = normalize(&with_locations("1#United States#US#US##39.5#-98.35#US#0")).unwrap();
         assert_eq!(evs.len(), 1);
         let e = &evs[0];
         assert_eq!(e.location_precision, LocationPrecision::Country);
@@ -331,12 +450,10 @@ mod tests {
 
     #[test]
     fn admin1_mention_carries_admin_code() {
-        let mut fields = article_fields();
-        fields.push((
-            COL_V2ENHANCEDLOCATIONS,
+        let evs = normalize(&with_locations(
             "2#Colorado, United States#US#USCO##39.0646#-105.327#CO#13",
-        ));
-        let evs = normalize(&row(&fields)).unwrap();
+        ))
+        .unwrap();
         assert_eq!(evs.len(), 1);
         let e = &evs[0];
         assert_eq!(e.location_precision, LocationPrecision::Admin1);
@@ -346,14 +463,13 @@ mod tests {
     }
 
     #[test]
-    fn one_article_many_distinct_mentions_yields_one_record_each() {
-        let mut fields = article_fields();
-        fields.push((
-            COL_V2ENHANCEDLOCATIONS,
+    fn one_article_in_distinct_cells_yields_one_record_each() {
+        let evs = normalize(&with_locations(
             "2#Kansas, United States#US#USKS##38.5111#-96.8005#KS#6;3#Kansas City, Kansas, United States#US#USKS#KS209#39.1142#-94.6275#478635#11",
-        ));
-        let evs = normalize(&row(&fields)).unwrap();
+        ))
+        .unwrap();
         assert_eq!(evs.len(), 2);
+        assert_ne!(evs[0].h3_cell, evs[1].h3_cell);
         assert_eq!(evs[0].source_event_id, "20260819041500-3#0");
         assert_eq!(evs[1].source_event_id, "20260819041500-3#1");
         assert_eq!(evs[0].location_precision, LocationPrecision::Admin1);
@@ -362,20 +478,32 @@ mod tests {
 
     #[test]
     fn duplicate_offsets_of_the_same_place_collapse() {
-        let mut fields = article_fields();
-        fields.push((
-            COL_V2ENHANCEDLOCATIONS,
+        let evs = normalize(&with_locations(
             "2#Colorado, United States#US#USCO##39.0646#-105.327#CO#13;2#Colorado, United States#US#USCO##39.0646#-105.327#CO#1591;2#Colorado, United States#US#USCO##39.0646#-105.327#CO#1800",
-        ));
-        let evs = normalize(&row(&fields)).unwrap();
+        ))
+        .unwrap();
         assert_eq!(evs.len(), 1);
     }
 
     #[test]
+    fn mentions_in_one_cell_collapse_to_the_finest() {
+        // Kharkiv Oblast's centroid and Kharkiv city sit in one res-3 cell:
+        // one article, one record there, at city precision.
+        let locations = "5#Kharkiv, Kharkivs'ka Oblast', Ukraine#UP#UP07##49.9808#36.2527#-1036230#10;\
+                         4#Kharkiv, Kharkivs'ka Oblast', Ukraine#UP#UP07#28430#50.0#36.25#-1036229#200";
+        let cell_a = geo_utils::cell_for_latlon(49.9808, 36.2527, H3_RESOLUTION).unwrap();
+        let cell_b = geo_utils::cell_for_latlon(50.0, 36.25, H3_RESOLUTION).unwrap();
+        assert_eq!(cell_a, cell_b, "fixture must share a cell");
+        let evs = normalize(&with_locations(locations)).unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].location_precision, LocationPrecision::City);
+        assert_eq!(evs[0].lat, 50.0);
+        assert_eq!(evs[0].source_event_id, "20260819041500-3#0");
+    }
+
+    #[test]
     fn row_without_a_location_field_is_skipped() {
-        let mut fields = article_fields();
-        fields.push((COL_V2ENHANCEDLOCATIONS, ""));
-        assert!(normalize(&row(&fields)).unwrap().is_empty());
+        assert!(normalize(&with_locations("")).unwrap().is_empty());
     }
 
     #[test]
@@ -387,6 +515,50 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn tone_parses_all_seven_scores() {
+        let t = parse_tone("-0.275862068965517,2.62068965517241,2.89655172413793,5.51724137931035,25.3793103448276,2.48275862068966,679").unwrap();
+        assert!((t.tone + 0.275_862).abs() < 1e-5);
+        assert!((t.positive - 2.620_689).abs() < 1e-5);
+        assert!((t.negative - 2.896_551).abs() < 1e-5);
+        assert!((t.polarity - 5.517_241).abs() < 1e-5);
+        assert!((t.activity_density - 25.379_31).abs() < 1e-4);
+        assert!((t.self_group_density - 2.482_758).abs() < 1e-5);
+        assert_eq!(t.word_count, 679);
+        assert_eq!(parse_tone(""), None);
+        assert_eq!(parse_tone("-1.0,2.0"), None);
+        assert_eq!(parse_tone("x,1,1,1,1,1,1"), None);
+    }
+
+    /// The committed live capture: 27 columns, the title in the last one, the
+    /// tone at index 15. Guards the column map against the real layout rather
+    /// than against fixtures built from the same constants.
+    #[test]
+    fn column_map_matches_the_live_capture() {
+        let sample = include_str!("../tests/data/spike-a2/gkg_sample.csv");
+        let mut rows = 0;
+        for line in events::rows(sample) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), MIN_COLUMNS);
+            assert!(extract_page_title(cols[COL_V2EXTRASXML]).is_some());
+            assert!(parse_tone(cols[COL_V15TONE]).is_some());
+            assert!(parse_date(cols[COL_DATE]).is_ok());
+            rows += 1;
+        }
+        assert_eq!(rows, 8);
+        // The gate skips seven of the eight sampled articles (an election
+        // story with near-neutral tone, the supermarket story, sport, …). The
+        // one it admits is a rural property listing whose text describes
+        // flooded paddocks: plausible attention to a hazard, not a clean hit.
+        // The gate is a noise filter, not a classifier (see gkg_themes).
+        let admitted: Vec<String> = events::rows(sample)
+            .filter_map(|r| normalize(r).unwrap().into_iter().next())
+            .filter_map(|e| e.headline)
+            .collect();
+        assert_eq!(admitted.len(), 1, "{admitted:?}");
+        assert!(admitted[0].starts_with("Turn Turn, Wittenburra"));
     }
 
     #[test]

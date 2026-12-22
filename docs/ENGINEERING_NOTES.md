@@ -336,6 +336,29 @@ pairs interleave rather than grouping. Location type codes are
 the order you would guess. Every type carries lat/lon, including COUNTRY,
 where the coordinate is a centroid and must not become a point.
 
+**A GKG row has 27 columns, and `V2EXTRASXML` is the last (idx26).** The
+parser shipped reading the page title from idx23 (`V2.1ALLNAMES`) and
+demanding only 24 columns, so every live GKG record had no headline. Its unit
+tests passed throughout because they built 24-column rows from the same wrong
+constants. `gkg::tests::column_map_matches_the_live_capture` now checks the
+map against the committed live capture; check any new column index the same
+way, never against a fixture made from the constant under test. `V1.5TONE` is
+idx15.
+
+**GKG theme tagging is document-level keyword matching, so one theme proves
+little.** On a live window, `KILL` alone admitted obituaries and car crashes,
+`ARMEDCONFLICT` + `REBELLION` a story about the Red Cross headquarters
+building, `HEALTH_PANDEMIC` + `WB_2165_HEALTH_EMERGENCIES` budget stories that
+mention COVID in passing, and `NATURAL_DISASTER_CHILL` a supermarket credit
+card. `TAX_TERROR_GROUP_*` tags political parties (BJP, PRI). What helps is
+recurrence (an allowlisted theme listed at two or more offsets in
+`V2ENHANCEDTHEMES`) and tone ≤ −1: together they cut the allowlisted 449 of
+1,184 articles to 188. To retune `gkg_themes`, pull one live window
+(`lastupdate.txt` names it; fetch from `storage.googleapis.com`) and read the
+titles that pass on a single theme. GDELT's full theme list with counts is
+`https://data.gdeltproject.org/api/v2/guides/LOOKUP-GKGTHEMES.TXT`; check a
+theme name there before adding it.
+
 ### Live-run timing facts
 
 Established by real runs, not predicted: Telegram's first sweep fires

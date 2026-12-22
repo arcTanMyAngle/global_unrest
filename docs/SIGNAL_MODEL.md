@@ -128,7 +128,9 @@ coordinates that must never render as points), and themes stay
 **document-level**, because GKG exposes no theme-to-location edge and inferring
 one from character offsets is ambiguous. See
 [ADR-0002](adr/0002-gdelt-gkg-over-geo.md). The implementation is M9.1, behind the
-opt-in `gkg-live` feature: GKG rows enter as `MediaAttention` with
+`gkg-live` feature (a desktop default since 2026-12-22): only articles that
+pass a civic-attention theme gate enter, one record per article per H3 cell
+(docs/DATA_MODEL.md), and GKG rows enter as `MediaAttention` with
 `MentionedPlace` and render spatially, while the DOC `PublisherOrigin`
 exclusion stays in force — DOC still resolves only the publisher.
 
