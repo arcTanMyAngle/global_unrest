@@ -1,7 +1,7 @@
 """Fetch an NPU-ready small LLM (OpenVINO org on Hugging Face) and smoke-test it."""
 import sys, time, pathlib
 from huggingface_hub import HfApi, snapshot_download
-root = pathlib.Path(__file__).resolve().parents[1] / "target" / "npu"
+root = pathlib.Path(__file__).resolve().parents[2] / "target" / "npu"
 ids = {m.id for m in HfApi().list_models(author="OpenVINO", search="Qwen", limit=500)}
 prefs = ["OpenVINO/Qwen2.5-1.5B-Instruct-int4-cw-ov", "OpenVINO/Qwen3-1.7B-int4-cw-ov",
          "OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov", "OpenVINO/Qwen3-1.7B-int4-ov"]

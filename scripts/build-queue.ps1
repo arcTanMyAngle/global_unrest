@@ -235,14 +235,14 @@ function Invoke-Job($job, [string]$log) {
     return 0
 }
 
-# One-line headline for a failed job: scripts/npu-summarize.py tries exact
+# One-line headline for a failed job: scripts/experimental/npu-summarize.py tries exact
 # regexes (rustc errors, panics, failed tests) and only then a small local
 # model on the NPU (~9 s, "[npu] ..."). Runs after cargo has exited, only if
 # the venv exists, under a 60 s cap; any error just means no headline.
 function Get-Headline([string]$log) {
     try {
         $py = Join-Path $main 'target\npu\venv\Scripts\python.exe'
-        $script = Join-Path $PSScriptRoot 'npu-summarize.py'
+        $script = Join-Path $PSScriptRoot 'experimental\npu-summarize.py'
         if (-not (Test-Path $py) -or -not (Test-Path $script) -or -not (Test-Path -LiteralPath $log)) { return '' }
         $out = Join-Path $QueueDir 'headline.out'
         $p = Start-Process $py -ArgumentList "`"$script`" `"$log`"" -NoNewWindow -PassThru `
