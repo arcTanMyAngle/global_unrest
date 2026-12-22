@@ -26,6 +26,10 @@ jobs:
       # The bundled DuckDB/SQLite C and C++ builds dominate cold CI time;
       # rust-cache makes warm runs tolerable.
       - uses: Swatinem/rust-cache@v2
+      # Non-test code per file stays under 1,200 lines (scripts/file-size.ps1).
+      - name: File size
+        shell: pwsh
+        run: ./scripts/file-size.ps1
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

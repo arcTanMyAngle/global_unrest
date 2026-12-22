@@ -62,11 +62,16 @@ Post-1.0 work on `main` is listed under Unreleased in CHANGELOG.md.
     resolution rate. An offline 41-day replay (560 items) placed 541 (96.6%).
   - A short smoke: every source but Bluesky polls at start, and GDELT
     Events/GKG cycles log no 404. Fake-clock tests in the desktop
-    `ingest.rs` already cover the cadences.
+    `ingest/lanes.rs` already cover the cadences.
   - UCDP end to end stays **blocked until you request a token** (email the
     maintainer). Without `UCDP_ACCESS_TOKEN` the source stays off.
 
 ## After 1.0 (optional)
+
+**Feature freeze (from 2026-12-22):** no new sources or pages until the
+post-1.0 cleanup has landed on GitHub. Cleanup means the file splits, the
+docs trim, the dependency bump and the `size` gate, now on local `main`.
+Fixes and the items below that only harden existing work are fine.
 
 None of this is required to call the project finished. Each item is
 independently shippable.

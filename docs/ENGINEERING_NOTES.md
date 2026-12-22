@@ -259,7 +259,7 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   that channel's own admin adding the bot. MTProto with a dedicated account
   is the only mechanism that reads channels this project does not own.
 - **Feature stubs**: every optional live source gets a tiny cfg module
-  (`make() -> Option<Source>`) in both `ingest.rs` and
+  (`make() -> Option<Source>`) in both `ingest/sources/` and
   `services/workers/src/main.rs`, so the select loops stay cfg-free.
 - **docker-compose env overrides**: a hardcoded `KEY: "value"` cannot be
   shell-overridden; write `KEY: "${KEY:-default}"`.
@@ -500,8 +500,9 @@ cost it again:
 Also, a test-placement trap specific to this repo: `duckdb` is a **normal**
 dependency of `crates/storage`, not a dev-dependency, so integration tests in
 `crates/storage/tests/` cannot name `duckdb::Connection`. Any migration test
-that needs to hand-build an old-schema database must live in the `mod tests`
-inside `crates/storage/src/lib.rs`. Those tests rely on a second property
+that needs to hand-build an old-schema database must be a unit test
+inside a `crates/storage/src` module (shared helpers are in
+`crates/storage/src/test_support.rs`). Those tests rely on a second property
 worth knowing: `Drop for StorageHandle` sends `Cmd::Shutdown` and joins the
 actor thread, so after the handle is dropped the file can be reopened as a
 raw `Connection` to inspect what the migration actually left on disk.

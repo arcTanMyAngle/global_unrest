@@ -502,7 +502,7 @@ becomes 0. All derived tables are dropped and recreated; the migration does
 `storage_meta.derived_rebuild_required`, which `open` honours before serving
 the first query. `daily_digest` gains `facts_schema_version` and is emptied,
 because prose written from the old counts describes numbers that were never
-true. Four tests in `crates/storage/src/lib.rs` migrate a genuinely
+true. Four tests in the storage crate (`actor.rs`, `digest.rs`) migrate a genuinely
 v3-shaped database and assert the classification, the rebuilt counts, the
 digest invalidation, and idempotence.
 

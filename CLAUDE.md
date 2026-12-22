@@ -42,6 +42,9 @@ no-default-features union that feature-wiring changes need. Read
 matrix, and when a live run or real link is needed: docs/DEVELOPMENT.md.
 Parallel agent sessions never run cargo directly; they use
 `scripts/build-submit.ps1` (docs/DEVELOPMENT.md "Build queue").
+One concern per commit; no file over 1,200 non-test lines (the `size` gate):
+split, never allow-list, to fit. Run `scripts/cleanup.ps1` after merging a
+parallel branch.
 
 ## Runtime model
 

@@ -31,7 +31,7 @@ const ACLED_LOOKBACK_DAYS: i64 = 14;
 /// NOAA active alerts are a *now* snapshot; poll politely every 10 minutes.
 const NOAA_POLL_SECS: u64 = 10 * 60;
 /// IODA detects outages in near-real-time; same cadence/lookback reasoning
-/// as the desktop's `ingest.rs` (extendWindow server-side plus dedup-by-id
+/// as the desktop's `ingest` module (extendWindow server-side plus dedup-by-id
 /// absorb any gap between polls).
 const IODA_POLL_SECS: u64 = 15 * 60;
 const IODA_LOOKBACK_HOURS: i64 = 6;

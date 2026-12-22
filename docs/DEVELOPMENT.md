@@ -115,8 +115,13 @@ flag.
 Windows PowerShell helpers in `scripts/`; run each with
 `powershell -ExecutionPolicy Bypass -File scripts/<name>.ps1`.
 
+- `file-size.ps1` (gate step `size`, also a CI step) fails when a `.rs`
+  file's non-test code, the lines above its first top-level `#[cfg(test)]`,
+  exceeds 1,200 lines. `-Report` lists every file. `file-size-allow.txt` can
+  hold a `<path> <max>` ceiling for a file that cannot be split yet. It is
+  empty, and an entry may only go down.
 - `gates.ps1` runs the gates above with a compact PASS/FAIL table; `-Quick`
-  is fmt/clippy/test, `-Only a,b` picks steps, `-Matrix` adds the
+  is size/fmt/clippy/test, `-Only a,b` picks steps, `-Matrix` adds the
   no-default-features union, `-Strict` runs each source suite on its own as
   CI does, and `-List` prints the commands. Tests run through cargo-nextest
   when it is installed, and cargo-deny overlaps the builds. Full logs go to
@@ -398,6 +403,8 @@ authorized deployment only, LES_API_ALLOW_ACLED=1. Read
   only on a tag push, so read an Actions PR's major-version release notes
   before merging and keep its actions SHA-pinned. Add a new group rather than
   widening the catch-all whenever an upgrade would need its own review — and
-  for an `egui-stack` PR, merging requires a real desktop build plus a live
+  for an `egui-stack` PR, check that eframe still rides the pinned wgpu major
+  (the `Cargo.toml` comment and CLAUDE.md name it; bump them together, never
+  wgpu alone), and merging requires a real desktop build plus a live
   run, because clippy accepts a renderer that draws nothing (see
   [ENGINEERING_NOTES.md](ENGINEERING_NOTES.md#build-and-linking)).

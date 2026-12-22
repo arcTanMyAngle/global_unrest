@@ -19,7 +19,11 @@ precision rules.
 
 1. Keep one focused concern per pull request. Avoid mixing source behavior,
    rendering redesign, and documentation overhaul in a single change unless
-   they are inseparable.
+   they are inseparable. The same goes for commits: one concern each.
+   Parallel agent branches merge into `main` one feature at a time, and
+   after a merge `scripts/cleanup.ps1` removes the merged worktrees.
+   No file's non-test code may exceed 1,200 lines (`scripts/file-size.ps1`,
+   also a gate and a CI step): split the file rather than growing it.
 2. Run the quality gates before pushing. The canonical list — workspace
    format/lint/test, the per-source and Daily Events/media mock suites,
    cargo-deny, and no-default-features feature-wiring coverage — is in

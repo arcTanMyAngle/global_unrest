@@ -99,7 +99,7 @@ its feed cadence; NOAA every 10 minutes; IODA and Telegram every 15 minutes;
 Wikipedia current events hourly; city crime every 12 hours; UCDP every 24
 hours; Bluesky continuously accumulates and drains completed five-minute
 windows. ACLED is worker-only: the desktop does not build or poll it. Media lookup has no background cadence.
-Every poll time comes from one pure decision in `ingest.rs` — `next_due`
+Every poll time comes from one pure decision in `ingest/lanes.rs` — `next_due`
 (success → cadence, failure → backoff or `Retry-After`, never under 5 s),
 `first_due` (Bluesky waits one window), and `backoff_for` (Telegram, whose
 sweep fails only when no channel answers, never retries sooner than its

@@ -4,7 +4,7 @@
 # a few hundred tokens instead of tens of thousands.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/gates.ps1            # full set
-#   powershell -ExecutionPolicy Bypass -File scripts/gates.ps1 -Quick     # fmt, clippy, workspace tests
+#   powershell -ExecutionPolicy Bypass -File scripts/gates.ps1 -Quick     # size, fmt, clippy, workspace tests
 #   powershell -ExecutionPolicy Bypass -File scripts/gates.ps1 -Only clippy,test
 #   powershell -ExecutionPolicy Bypass -File scripts/gates.ps1 -Matrix    # adds the no-default-features union
 #   powershell -ExecutionPolicy Bypass -File scripts/gates.ps1 -Strict    # one cargo run per source crate, as CI does
@@ -55,6 +55,7 @@ $liveCrates = [ordered]@{
 }
 
 $steps = [ordered]@{
+    'size'   = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/file-size.ps1'
     'fmt'    = 'cargo fmt --all --check'
     'clippy' = 'cargo clippy --workspace --all-targets -- -D warnings'
     'test'   = TestCmd '--workspace'
@@ -72,7 +73,7 @@ if ($Matrix) {
     $steps['matrix'] = TestCmd "-p global-signal-desktop -p workers --no-default-features --features `"$union`""
 }
 
-if ($Quick) { $Only = @('fmt', 'clippy', 'test', 'doctest') }
+if ($Quick) { $Only = @('size', 'fmt', 'clippy', 'test', 'doctest') }
 if ($Only) {
     $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     # Old per-source names map onto the combined step unless -Strict.
@@ -134,7 +135,7 @@ if ($steps.Contains('deny')) {
 $results = @()
 function Add-Result($name, $code, $secs, $log) {
     $status = if ($code -eq 0) { 'PASS' } else { 'FAIL' }
-    $summary = if ($name -in @('fmt', 'clippy', 'deny')) { '' } else { Get-TestCounts $log }
+    $summary = if ($name -in @('size', 'fmt', 'clippy', 'deny')) { '' } else { Get-TestCounts $log }
     $script:results += [pscustomobject]@{
         Step = $name; Status = $status; Secs = $secs; Tests = $summary
         At = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture); Head = $tree.Head; Tree = $tree.Tree

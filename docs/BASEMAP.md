@@ -235,7 +235,7 @@ The storage actor is not involved in this feature at all.
 
 - **Location:** `directories::ProjectDirs::cache_dir()` — deliberately *not*
   `data_local_dir()`, which is where `signals.duckdb` and `settings.sqlite`
-  live ([app.rs](../apps/global-signal-desktop/src/app.rs)). Layout
+  live ([app/mod.rs](../apps/global-signal-desktop/src/app/mod.rs)). Layout
   `tiles/<provider>/<layer>/<matrixset>/<z>/<x>/<y>.<ext>`, so a provider or
   layer change is a directory, and "clear the cache" is a directory removal.
   Overridable with `LES_TILE_CACHE_DIR` for the same reasons `LES_DATA_DIR`
