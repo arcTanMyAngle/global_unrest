@@ -81,6 +81,13 @@ impl<T, K> Slot<T, K> {
         self.first_want = None;
     }
 
+    /// Satisfy the want without a query (answered from a local cache).
+    pub fn satisfied(&mut self) {
+        self.wanted = false;
+        self.due = None;
+        self.first_want = None;
+    }
+
     /// The in-flight answer, if it has landed, with what it asked for.
     pub fn take(&mut self) -> Option<(K, Result<T, StorageError>)> {
         let result = self.inflight.as_ref()?.1.try_take()?;
@@ -115,6 +122,16 @@ mod tests {
             s.want_debounced(t0 + ms(50 * i));
         }
         assert!(s.ready(t0 + MAX_WAIT));
+    }
+
+    #[test]
+    fn satisfied_clears_the_want() {
+        let t0 = Instant::now();
+        let mut s: Slot<(), ()> = Slot::default();
+        s.want();
+        s.satisfied();
+        assert!(!s.ready(t0));
+        assert!(s.idle());
     }
 
     #[test]

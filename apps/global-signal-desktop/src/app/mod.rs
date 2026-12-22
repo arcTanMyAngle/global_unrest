@@ -727,6 +727,7 @@ impl App {
     }
 
     fn refresh_metadata(&mut self) {
+        self.map_queries.invalidate();
         for kind in ["extent", "log", "vocab", "histogram"] {
             self.stats.note(kind);
         }

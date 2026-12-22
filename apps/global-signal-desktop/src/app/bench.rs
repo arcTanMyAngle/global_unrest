@@ -252,11 +252,12 @@ impl App {
                     tracing::info!(
                         target: "les::bench",
                         "startup: issued={issued} executed={executed} settle_ms={} [{line}] \
-                         buckets={} markers={} movers={}",
+                         buckets={} markers={} movers={} reach_buckets={}",
                         bench_ms(now.duration_since(bench.started).saturating_sub(SETTLE)),
                         self.bucket_count,
                         self.map.marker_rows.len(),
                         self.top_movers.len(),
+                        self.timeline_total_buckets(),
                     );
                     bench.begin_phase(self.stats.snapshot(), now);
                 }
