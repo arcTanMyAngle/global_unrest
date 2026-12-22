@@ -85,7 +85,14 @@ pub struct MapQueries {
     /// The window moved under a selected cell: its inspector queries are
     /// owed, fired once the previous set has landed.
     pub region_owed: bool,
+    /// Since when nothing has been wanted or in flight, for the read-ahead.
+    quiet_since: Option<Instant>,
 }
+
+/// The window must rest this long before the top movers are read ahead,
+/// so stepping through time with the arrow keys never queues read-aheads
+/// in front of the next step's own queries.
+const PREFETCH_REST: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl MapQueries {
     /// Stored data changed: drop the cached reach.
@@ -175,10 +182,18 @@ impl App {
                 self.fire_region_queries(cell, window);
             }
         }
-        // Read ahead only when the map itself has nothing left to fetch, so
-        // a scrub or playback never pays for it.
+        // Read ahead only once the map itself has rested with nothing left
+        // to fetch, so a scrub, playback or arrow-stepping never pays for it.
         if self.map_queries.idle() && self.pending_detail.is_none() {
-            self.prefetch_movers();
+            let since = *self.map_queries.quiet_since.get_or_insert(now);
+            let rested = now.saturating_duration_since(since);
+            if rested >= PREFETCH_REST {
+                self.prefetch_movers();
+            } else {
+                ctx.request_repaint_after(PREFETCH_REST - rested);
+            }
+        } else {
+            self.map_queries.quiet_since = None;
         }
         if let Some(wait) = self.map_queries.points.wake_in(now) {
             ctx.request_repaint_after(wait);
