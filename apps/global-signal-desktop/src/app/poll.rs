@@ -67,42 +67,58 @@ impl App {
             }
         }
 
-        // 1b. One ingest in flight at a time: hand the next queued batch to the
-        // storage actor. New live batches wait their turn (no double-ingest).
-        if self.pending_ingest.is_none()
-            && let Some((events, failures)) = self.ingest_queue.pop_front()
-        {
-            if !matches!(self.phase, Phase::Ready) {
-                self.phase = Phase::Loading("storing events…".into());
-            }
-            self.stats.note("ingest");
-            self.pending_ingest = Some(self.store.ingest(events, failures));
-        }
-
-        // 2. Storage ingest finished → learn the data extent + failure log.
+        // 2. Storage ingest finished. A batch only says what it owes (a full
+        // refresh, or just the failure log); the refresh itself waits until
+        // the queue is empty, so a burst of batches at startup costs one
+        // round of metadata and map queries instead of one per batch.
+        let mut ingest_landed = false;
         if let Some(reply) = &self.pending_ingest
             && let Some(result) = reply.try_take()
         {
             self.pending_ingest = None;
+            ingest_landed = true;
             match result {
                 Ok(report) => {
                     self.ingest_report = Some(report);
                     // A batch that changed no event rows (all duplicates)
-                    // leaves extent, vocab, histogram and the map unchanged,
-                    // so skip the four metadata queries and the map requery.
+                    // leaves extent, vocab, histogram and the map unchanged.
                     // Before Ready, keep refreshing: the extent reply is what
                     // leaves the "storing events…" phase.
                     if ingest_changed_events(&report) || !matches!(self.phase, Phase::Ready) {
-                        self.refresh_metadata();
-                    } else {
-                        if report.failures > 0 {
-                            self.stats.note("log");
-                            self.pending_log = Some(self.store.ingest_log(20));
-                        }
-                        self.follow_now_without_new_data();
+                        self.ingest_refresh_owed = true;
+                    } else if report.failures > 0 {
+                        self.ingest_log_owed = true;
                     }
                 }
                 Err(e) => self.phase = Phase::Error(format!("ingest: {e}")),
+            }
+        }
+
+        // 1b. One ingest in flight at a time, carrying every batch queued so
+        // far: the actor dedups and rescores once for the lot. With nothing
+        // left to store, settle what the landed batches owe, once.
+        if self.pending_ingest.is_none() && !self.ingest_queue.is_empty() {
+            if !matches!(self.phase, Phase::Ready) {
+                self.phase = Phase::Loading("storing events…".into());
+            }
+            let (mut events, mut failures) = self.ingest_queue.pop_front().unwrap_or_default();
+            for (more_events, more_failures) in self.ingest_queue.drain(..) {
+                self.stats.mark("batch_merged");
+                events.extend(more_events);
+                failures.extend(more_failures);
+            }
+            self.stats.note("ingest");
+            self.pending_ingest = Some(self.store.ingest(events, failures));
+        } else if ingest_landed && self.pending_ingest.is_none() {
+            if std::mem::take(&mut self.ingest_refresh_owed) {
+                self.ingest_log_owed = false; // the refresh re-reads the log
+                self.refresh_metadata();
+            } else {
+                if std::mem::take(&mut self.ingest_log_owed) {
+                    self.stats.note("log");
+                    self.pending_log = Some(self.store.ingest_log(20));
+                }
+                self.follow_now_without_new_data();
             }
         }
 

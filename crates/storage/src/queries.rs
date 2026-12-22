@@ -79,18 +79,27 @@ pub(crate) fn do_query_buckets(
         .collect())
 }
 
+/// Distinct themes with usage counts, most-used first, counted in SQL.
+///
+/// `themes` holds a JSON string array. DuckDB's VARCHAR-to-list cast reads
+/// that text (quotes stripped, commas inside quotes kept, `\"` and `\\`
+/// unescaped), so the count never ships every row's theme list to Rust.
+/// `TRY_CAST` makes a malformed row count nothing rather than fail the whole
+/// vocabulary, as the old decode-in-Rust path did.
 pub(crate) fn do_theme_vocab(conn: &Connection) -> Result<Vec<(String, u32)>, StorageError> {
-    let mut stmt = conn.prepare("SELECT themes FROM events")?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    let mut counts: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT theme, COUNT(*) AS n
+         FROM (SELECT unnest(TRY_CAST(themes AS VARCHAR[])) AS theme FROM events)
+         WHERE theme IS NOT NULL
+         GROUP BY theme
+         ORDER BY n DESC, theme",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut vocab = Vec::new();
     for row in rows {
-        let themes: Vec<String> = serde_json::from_str(&row?).unwrap_or_default();
-        for theme in themes {
-            *counts.entry(theme).or_insert(0) += 1;
-        }
+        let (theme, n) = row?;
+        vocab.push((theme, n.clamp(0, i64::from(u32::MAX)) as u32));
     }
-    let mut vocab: Vec<(String, u32)> = counts.into_iter().collect();
-    vocab.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(vocab)
 }
 
@@ -1011,6 +1020,48 @@ mod tests {
         assert!(scores.spike_cold_start);
         assert_eq!(detail.coarse_share, 0.0);
         assert!(detail.baseline_hint.is_some());
+    }
+
+    /// The SQL count must agree with decoding each row's JSON in Rust, for
+    /// the theme shapes the sources actually produce: GDELT codes, spaces,
+    /// commas, brackets, apostrophes and non-ASCII names.
+    #[test]
+    fn theme_vocab_in_sql_matches_json_decoding() {
+        let store = open_mem();
+        let sets: [&[&str]; 4] = [
+            &["ECON_TAXATION", "with space", "comma,inside"],
+            &["ECON_TAXATION", "Île-de-France", "it's"],
+            &["[bracketed]", "comma,inside", "ECON_TAXATION"],
+            &[],
+        ];
+        let mut expected: std::collections::HashMap<String, u32> = Default::default();
+        let events: Vec<_> = sets
+            .iter()
+            .enumerate()
+            .map(|(i, themes)| {
+                let mut e = sample_event(900 + i as u32, EventKind::Protest, 1, 700);
+                e.themes = themes.iter().map(|t| t.to_string()).collect();
+                for t in *themes {
+                    *expected.entry(t.to_string()).or_insert(0) += 1;
+                }
+                e
+            })
+            .collect();
+        store.ingest(events, vec![]).wait().unwrap();
+        let mut expected: Vec<(String, u32)> = expected.into_iter().collect();
+        expected.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        assert_eq!(store.theme_vocab().wait().unwrap(), expected);
+    }
+
+    /// JSON escapes inside a theme decode the way serde wrote them.
+    #[test]
+    fn theme_vocab_in_sql_decodes_json_escapes() {
+        let store = open_mem();
+        let mut e = sample_event(950, EventKind::Protest, 1, 700);
+        e.themes = vec!["quote\"d".into(), "back\\slash".into()];
+        store.ingest(vec![e], vec![]).wait().unwrap();
+        let v = store.theme_vocab().wait().unwrap();
+        assert_eq!(v, vec![("back\\slash".into(), 1), ("quote\"d".into(), 1)]);
     }
 
     #[test]

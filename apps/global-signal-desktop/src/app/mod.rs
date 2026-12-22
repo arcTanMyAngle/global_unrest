@@ -79,6 +79,12 @@ pub struct App {
     /// the storage actor; persisted in settings.
     pub retention_days: Option<u32>,
     pending_ingest: Option<Reply<IngestReport>>,
+    /// A landed batch changed rows (or startup is not Ready yet): refresh
+    /// metadata and the map once the ingest queue is empty.
+    ingest_refresh_owed: bool,
+    /// A landed batch logged failures only: re-read the log once the queue
+    /// is empty.
+    ingest_log_owed: bool,
     pub ingest_report: Option<IngestReport>,
     pending_log: Option<Reply<(u64, Vec<IngestLogRow>)>>,
     pub ingest_log: Option<(u64, Vec<IngestLogRow>)>,
@@ -333,6 +339,8 @@ impl App {
             source_statuses: Vec::new(),
             retention_days,
             pending_ingest: None,
+            ingest_refresh_owed: false,
+            ingest_log_owed: false,
             ingest_report: None,
             pending_log: None,
             ingest_log: None,
