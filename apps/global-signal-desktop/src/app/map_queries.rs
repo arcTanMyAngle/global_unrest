@@ -113,6 +113,9 @@ impl App {
         if let Some(wait) = self.map_queries.points.wake_in(now) {
             ctx.request_repaint_after(wait);
         }
+        if let Some(t) = self.ingest_settle_at {
+            ctx.request_repaint_after(t.saturating_duration_since(now));
+        }
     }
 
     /// Apply whichever window queries landed. A landed answer is applied even

@@ -87,6 +87,8 @@ pub struct App {
     /// A landed batch logged failures only: re-read the log once the queue
     /// is empty.
     ingest_log_owed: bool,
+    /// When the owed refresh runs, once the queue has stayed empty.
+    ingest_settle_at: Option<std::time::Instant>,
     pub ingest_report: Option<IngestReport>,
     pending_log: Option<Reply<(u64, Vec<IngestLogRow>)>>,
     pub ingest_log: Option<(u64, Vec<IngestLogRow>)>,
@@ -342,6 +344,7 @@ impl App {
             pending_ingest: None,
             ingest_refresh_owed: false,
             ingest_log_owed: false,
+            ingest_settle_at: None,
             ingest_report: None,
             pending_log: None,
             ingest_log: None,

@@ -198,6 +198,7 @@ impl App {
         !self.dirty
             && self.ingest_queue.is_empty()
             && self.pending_ingest.is_none()
+            && self.ingest_settle_at.is_none()
             && self.pending_extent.is_none()
             && self.pending_vocab.is_none()
             && self.pending_histogram.is_none()

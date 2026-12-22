@@ -12,6 +12,12 @@ use crate::tiles::TileMsg;
 
 use super::{App, Page, Phase, ingest_changed_events};
 
+/// How long the ingest queue must stay empty before landed batches get their
+/// refresh. Live lanes finish one to two seconds apart at startup; waiting
+/// this long lets them share one refresh, and fresh records showing a
+/// moment later is invisible next to their minutes-long cadences.
+const INGEST_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl App {
     /// Poll every async reply; drive the phase machine.
     pub(super) fn poll_async(&mut self) {
@@ -109,7 +115,23 @@ impl App {
             }
             self.stats.note("ingest");
             self.pending_ingest = Some(self.store.ingest(events, failures));
+            self.ingest_settle_at = None;
         } else if ingest_landed && self.pending_ingest.is_none() {
+            // Before Ready nothing is on screen yet: refresh straight away.
+            let quiet = if matches!(self.phase, Phase::Ready) {
+                INGEST_QUIET
+            } else {
+                std::time::Duration::ZERO
+            };
+            self.ingest_settle_at = Some(std::time::Instant::now() + quiet);
+        }
+        if self.pending_ingest.is_none()
+            && self.ingest_queue.is_empty()
+            && self
+                .ingest_settle_at
+                .is_some_and(|t| std::time::Instant::now() >= t)
+        {
+            self.ingest_settle_at = None;
             if std::mem::take(&mut self.ingest_refresh_owed) {
                 self.ingest_log_owed = false; // the refresh re-reads the log
                 self.refresh_metadata();
