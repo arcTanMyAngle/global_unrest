@@ -26,11 +26,13 @@ impl App {
                         origin,
                     }) => {
                         tracing::debug!(origin, events = events.len(), "batch queued for ingest");
+                        self.stats.mark("batch_in");
                         self.ingest_queue.push_back((events, failures));
                         // Coverage is recorded independently of ingest: the
                         // ledger says "this window was fetched", whether or not
                         // its rows survived dedup (docs/ROADMAP.md § M9.1 A4).
                         for window in coverage {
+                            self.stats.note("coverage");
                             self.store.record_coverage(window);
                         }
                     }
@@ -73,6 +75,7 @@ impl App {
             if !matches!(self.phase, Phase::Ready) {
                 self.phase = Phase::Loading("storing events…".into());
             }
+            self.stats.note("ingest");
             self.pending_ingest = Some(self.store.ingest(events, failures));
         }
 
@@ -93,6 +96,7 @@ impl App {
                         self.refresh_metadata();
                     } else {
                         if report.failures > 0 {
+                            self.stats.note("log");
                             self.pending_log = Some(self.store.ingest_log(20));
                         }
                         self.follow_now_without_new_data();
@@ -203,6 +207,7 @@ impl App {
             self.pending_buckets = None;
             match result {
                 Ok(buckets) => {
+                    self.stats.mark("landed_buckets");
                     self.window_buckets = buckets;
                     self.rebuild_heatmap();
                     self.rebuild_halos();
@@ -216,7 +221,10 @@ impl App {
         {
             self.pending_points = None;
             match result {
-                Ok(points) => self.rebuild_markers(points),
+                Ok(points) => {
+                    self.stats.mark("landed_points");
+                    self.rebuild_markers(points);
+                }
                 Err(e) => tracing::error!("point query: {e}"),
             }
         }

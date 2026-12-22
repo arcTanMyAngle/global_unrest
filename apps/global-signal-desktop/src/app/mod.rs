@@ -25,10 +25,12 @@ use crate::media::{MediaHandle, MediaMsg, MediaSession};
 use crate::tiles::TileMsg;
 use crate::video::VideoPlayer;
 
+mod bench;
 mod filters;
 mod layers;
 mod poll;
 mod state;
+mod stats;
 
 pub use state::{
     Filters, HISTOGRAM_STACK_KINDS, HeatMetric, HistogramBucket, Page, Phase, Timeline,
@@ -219,6 +221,10 @@ pub struct App {
     pub timeline_collapsed: bool,
     /// The typed custom-range row under the timeline controls is showing.
     pub custom_range_open: bool,
+    /// Storage queries issued and run (`stats.rs`).
+    stats: stats::QueryStats,
+    /// `LES_QUERY_BENCH` scripted run, if requested (`bench.rs`).
+    bench: Option<bench::Bench>,
 }
 
 /// Where the desktop keeps its databases and logs: `LES_DATA_DIR`, else the
@@ -246,9 +252,14 @@ impl App {
         tracing::info!(dir = %data_dir.display(), "data directory");
 
         let ctx = cc.egui_ctx.clone();
+        let stats = stats::QueryStats::default();
+        let executed = stats.executed_counter();
         let store = StorageHandle::open(
             Some(data_dir.join("signals.duckdb")),
-            Box::new(move || ctx.request_repaint()),
+            Box::new(move || {
+                executed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ctx.request_repaint();
+            }),
         )?;
         let settings = SettingsDb::open(&data_dir.join("settings.sqlite"))?;
         // Do not carry fixture-era theme selections into the live-only UI.
@@ -294,10 +305,6 @@ impl App {
         if removed > 0 {
             tracing::info!(removed, "legacy ACLED events removed");
         }
-        let pending_extent = Some(store.time_extent());
-        let pending_log = Some(store.ingest_log(20));
-        let pending_vocab = Some(store.theme_vocab());
-        let pending_histogram = Some(store.timeline_histogram());
 
         let ctx = cc.egui_ctx.clone();
         let (ingest_rx, ingest_handle) = ingest::spawn(move || ctx.request_repaint());
@@ -327,16 +334,16 @@ impl App {
             retention_days,
             pending_ingest: None,
             ingest_report: None,
-            pending_log,
+            pending_log: None,
             ingest_log: None,
             show_log_window: false,
             show_how_to_read: !how_to_read_seen,
             disabled_sources,
-            pending_extent,
+            pending_extent: None,
             extent: None,
-            pending_vocab,
+            pending_vocab: None,
             theme_vocab: None,
-            pending_histogram,
+            pending_histogram: None,
             histogram_raw: Vec::new(),
             timeline_histogram: Vec::new(),
             timeline: Timeline {
@@ -400,7 +407,10 @@ impl App {
             region_popover: false,
             timeline_collapsed: false,
             custom_range_open: false,
+            stats,
+            bench: bench::Bench::from_env(),
         };
+        app.refresh_metadata();
 
         // Replay the saved off-switches before going online, so a disabled
         // source never gets one startup fetch in before the toggle lands.
@@ -676,6 +686,9 @@ impl App {
             return;
         };
         let themes = (!self.filters.themes.is_empty()).then(|| self.filters.themes.clone());
+        self.stats.note("buckets");
+        self.stats.note("points");
+        self.stats.note("alerts");
         self.pending_buckets = Some(self.store.query_buckets(window, themes.clone()));
         self.pending_points = Some(self.store.query_points(
             window,
@@ -729,6 +742,9 @@ impl App {
     }
 
     fn refresh_metadata(&mut self) {
+        for kind in ["extent", "log", "vocab", "histogram"] {
+            self.stats.note(kind);
+        }
         self.pending_extent = Some(self.store.time_extent());
         self.pending_log = Some(self.store.ingest_log(20));
         self.pending_vocab = Some(self.store.theme_vocab());
@@ -859,6 +875,7 @@ impl eframe::App for App {
         self.poll_async();
         self.poll_tiles(&ctx);
         self.advance_playback(&ctx);
+        self.bench_tick(&ctx);
 
         // `?` reopens the reading guide. Ignored while a text field has focus
         // so typing a question mark into the theme filter doesn't fire it.

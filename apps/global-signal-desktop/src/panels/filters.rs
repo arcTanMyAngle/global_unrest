@@ -53,6 +53,7 @@ impl App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let mut changed = false;
+                    let before = self.filters.clone();
 
                     let style = self.map.style.clone();
 
@@ -241,8 +242,8 @@ impl App {
                         self.show_how_to_read = true;
                     }
 
-                    if changed {
-                        self.mark_dirty();
+                    if changed && self.filters != before {
+                        self.on_filters_edited(&before);
                     }
                 });
             });
