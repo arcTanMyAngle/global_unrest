@@ -60,10 +60,11 @@ fn main() -> eframe::Result {
         Ok(icon) => viewport = viewport.with_icon(Arc::new(icon)),
         Err(e) => tracing::warn!("window icon: {e}"),
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    prefer_low_gpu_memory(&mut options.wgpu_options);
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "desktop starting");
     let result = eframe::run_native(
         "live-earth-signals",
@@ -86,6 +87,21 @@ fn main() -> eframe::Result {
         tracing::error!("desktop exited with error: {e}");
     }
     result
+}
+
+/// Asks wgpu to allocate GPU memory for size, not speed. egui-wgpu leaves the
+/// device on `MemoryHints::Performance`, which pre-reserves large blocks
+/// (128 MB + 64 MB on Vulkan/DX12) that a 2D map never fills; the measured
+/// cost was about 190 MB of private bytes. Everything else about the default
+/// device (limits, backends, adapter choice) is kept.
+fn prefer_low_gpu_memory(cfg: &mut eframe::egui_wgpu::WgpuConfiguration) {
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut cfg.wgpu_setup {
+        let base = Arc::clone(&create.device_descriptor);
+        create.device_descriptor = Arc::new(move |adapter| eframe::wgpu::DeviceDescriptor {
+            memory_hints: eframe::wgpu::MemoryHints::MemoryUsage,
+            ..base(adapter)
+        });
+    }
 }
 
 /// Shown in place of the app when another copy already holds the database.
