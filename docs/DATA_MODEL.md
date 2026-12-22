@@ -132,7 +132,7 @@ tests additionally check the table stays populated, exactly-once per
 
 ## GDELT normalization (M3)
 
-Two independent `source-gdelt` paths produce `GeoTemporalEvent`s (both keyless,
+Three independent `source-gdelt` paths produce `GeoTemporalEvent`s (all keyless,
 fallible per record → `ingest_log`):
 
 - **DOC 2.0 `artlist` JSON** → `MediaAttention`/`NewsAttention`. The DOC feed
@@ -155,9 +155,13 @@ fallible per record → `ingest_log`):
 - **Events 2.0 15-minute CSV-zip dumps** → discrete events. Each 61-column row
   has real `ActionGeo` coordinates; the geo type maps to precision (1=Country,
   2/5=Admin1, 3/4=City). **Only unrest signals are kept**: CAMEO
-  `EventRootCode` 14 → `Protest`, 15–16 → `Disruption`, 17–20 → `Conflict`;
-  cooperative and low-grade verbal roots are *skipped* (not stored, not
-  failed), which keeps the store focused and bounds volume. `severity` is
+  `EventRootCode` 14 → `Protest` and 18–20 → `Conflict`, and only rows with
+  `IsRootEvent = 1` (the article's lead event). Every other root, including
+  15–17 (force posture, reduced relations, coercion), and background events
+  are *skipped* (not stored, not failed); about 40% of geocoded unrest rows
+  survive. No `NumSources` floor is applied: GDELT writes each event once, at
+  first sighting, so NumSources is 1 on about 99% of a fresh dump's rows
+  (four live windows, 2026-12-22). `severity` is
   derived from the Goldstein scale (hostile half → [0,1]); `source_event_id`
   is `GLOBALEVENTID`; FIPS `ActionGeo_CountryCode` → ISO-A3 via
   `source-gdelt::country`. Events dumps carry no GKG themes, so `themes` is
@@ -165,6 +169,22 @@ fallible per record → `ingest_log`):
   `storage.googleapis.com/data.gdeltproject.org`; if the window
   `lastupdate.txt` names is not published yet, up to four earlier windows are
   tried, and the coverage-ledger row records the window actually fetched.
+- **GKG 2.1 15-minute CSV-zip dumps** → `MediaAttention`/`NewsAttention` with
+  `LocationRole::MentionedPlace`: the places a story names, from
+  `V2EnhancedLocations`, with per-mention precision (country mentions carry
+  centroids and shade regions only). An article enters only if it passes the
+  civic-attention gate in `source-gdelt::gkg_themes`: one specific allowlisted
+  theme or two broad ones (conflict, protest, disaster, health emergency,
+  political crisis, infrastructure outage, crime, terror), the allowlisted
+  themes recurring at least twice in `V2EnhancedThemes`, and a `V1.5TONE`
+  document tone of −1 or lower. About one article in six passes; the rest are
+  skipped, not failed. A kept article yields **one record per H3 cell** it
+  mentions (the finest precision named in that cell wins), so `volume_count`
+  is 1 per article-cell; `source_event_id` is `GKGRECORDID#n`. Themes are the
+  article's document-level `V1Themes`, lower-cased; the headline is
+  `V2ExtrasXML`'s `<PAGE_TITLE>`; the URL and outlet are the document
+  identifier and source name. Tone is parsed (`gkg::Tone`) and used by the
+  gate but not stored: `GeoTemporalEvent` has no field for it.
 
 ## IODA normalization
 

@@ -18,6 +18,7 @@ pub mod country;
 pub mod doc;
 pub mod events;
 pub mod gkg;
+pub mod gkg_themes;
 pub mod sched;
 
 use core_types::{
@@ -238,7 +239,21 @@ impl GdeltSource {
     /// used instead, and the returned window is the one actually fetched.
     /// Backfill of older dumps is a scheduler concern.
     pub async fn fetch_events(&self) -> Result<DumpFetch, SourceError> {
-        let fetched = self.fetch_latest_dump("events", events::export_url).await?;
+        let refs = self.fetch_lastupdate().await?;
+        self.fetch_events_from(&refs).await
+    }
+
+    /// [`fetch_events`](Self::fetch_events) against an already-read
+    /// `lastupdate.txt` ([`fetch_lastupdate`](Self::fetch_lastupdate)), so
+    /// one cycle reads the pointer once and shares it between the Events
+    /// and GKG legs.
+    pub async fn fetch_events_from(
+        &self,
+        refs: &[events::DumpRef],
+    ) -> Result<DumpFetch, SourceError> {
+        let fetched = self
+            .fetch_latest_dump(refs, "events", events::export_url)
+            .await?;
         let rows: Vec<RawRecord> = events::rows(&fetched.csv)
             .map(|r| RawRecord::GdeltEventCsv(r.to_owned()))
             .collect();
@@ -253,7 +268,14 @@ impl GdeltSource {
     /// (M9.1), independent of DOC and Events. Falls back to earlier windows
     /// exactly as [`fetch_events`](Self::fetch_events) does.
     pub async fn fetch_gkg(&self) -> Result<DumpFetch, SourceError> {
-        let fetched = self.fetch_latest_dump("gkg", gkg::gkg_url).await?;
+        let refs = self.fetch_lastupdate().await?;
+        self.fetch_gkg_from(&refs).await
+    }
+
+    /// [`fetch_gkg`](Self::fetch_gkg) against an already-read
+    /// `lastupdate.txt`, as [`fetch_events_from`](Self::fetch_events_from).
+    pub async fn fetch_gkg_from(&self, refs: &[events::DumpRef]) -> Result<DumpFetch, SourceError> {
+        let fetched = self.fetch_latest_dump(refs, "gkg", gkg::gkg_url).await?;
         let rows: Vec<RawRecord> = events::rows(&fetched.csv)
             .map(|r| RawRecord::GdeltGkgCsv(r.to_owned()))
             .collect();
@@ -261,24 +283,32 @@ impl GdeltSource {
         Ok(fetched.into_fetch(rows))
     }
 
-    /// Read `lastupdate.txt`, pick one dump kind's URL with `select`, and
-    /// fetch the newest *published* file of that kind: the named window, or
+    /// Read and parse `lastupdate.txt`: the current 15-minute window's dump
+    /// files (Events export, Mentions, GKG). Uncached upstream, so a fresh
+    /// read always names the newest window.
+    pub async fn fetch_lastupdate(&self) -> Result<Vec<events::DumpRef>, SourceError> {
+        let lastupdate = self.get(&self.events_lastupdate_url).await?;
+        let txt = lastupdate
+            .text()
+            .await
+            .map_err(|e| SourceError::Http(http_detail(&e)))?;
+        events::parse_lastupdate(&txt)
+    }
+
+    /// From parsed `lastupdate.txt` refs, pick one dump kind's URL with
+    /// `select`, and fetch the newest *published* file of that kind: the
+    /// named window, or
     /// failing a `404`, each preceding window in turn up to
     /// [`events::MAX_PUBLISH_LAG_WINDOWS`]. Only `404` means "not published
     /// yet"; any other failure (429, 5xx, transport) is returned at once so
     /// the scheduler backs off instead of this walking the archive.
     async fn fetch_latest_dump(
         &self,
+        refs: &[events::DumpRef],
         kind: &'static str,
         select: fn(&[events::DumpRef]) -> Option<&str>,
     ) -> Result<LatestDump, SourceError> {
-        let lastupdate = self.get(&self.events_lastupdate_url).await?;
-        let txt = lastupdate
-            .text()
-            .await
-            .map_err(|e| SourceError::Http(http_detail(&e)))?;
-        let refs = events::parse_lastupdate(&txt)?;
-        let listed = select(&refs)
+        let listed = select(refs)
             .ok_or_else(|| SourceError::Other(format!("lastupdate.txt has no {kind} dump")))?;
         let candidates = events::fallback_urls(listed, events::MAX_PUBLISH_LAG_WINDOWS)?;
 

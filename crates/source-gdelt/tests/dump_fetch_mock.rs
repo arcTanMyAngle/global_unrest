@@ -345,3 +345,33 @@ async fn origin_refusal_degrades_to_the_published_url() {
         ]
     );
 }
+
+#[tokio::test]
+async fn one_lastupdate_read_serves_both_dumps() {
+    // The desktop's cycle reads the pointer once and hands it to the Events
+    // and GKG legs, which then download side by side.
+    let (base, log) = serve(|base| {
+        HashMap::from([
+            ("/gdeltv2/lastupdate.txt".into(), lastupdate(base, LISTED)),
+            (
+                format!("/gdeltv2/{LISTED}.export.CSV.zip"),
+                (200, zipped(CSV)),
+            ),
+            (format!("/gdeltv2/{LISTED}.gkg.csv.zip"), (200, zipped(CSV))),
+        ])
+    })
+    .await;
+
+    let src = source(&base);
+    let refs = src.fetch_lastupdate().await.unwrap();
+    let (events, gkg) = tokio::join!(src.fetch_events_from(&refs), src.fetch_gkg_from(&refs));
+    assert_eq!(events.unwrap().window_start, epoch(LISTED));
+    assert_eq!(gkg.unwrap().window_start, epoch(LISTED));
+    let log = log.lock().unwrap();
+    assert_eq!(
+        log.iter().filter(|p| p.ends_with("lastupdate.txt")).count(),
+        1,
+        "{log:?}"
+    );
+    assert_eq!(log.len(), 3, "{log:?}");
+}

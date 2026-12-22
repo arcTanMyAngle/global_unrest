@@ -22,6 +22,25 @@ project with no published crate API to stabilize against.
   recent enough for the window, it opens on the newest stored events and the
   map says "Showing data from … UTC: nothing newer is stored yet"; live data
   moves it back to now.
+- **GDELT GKG is on by default.** News attention now shades the places that
+  conflict, protest, disaster, health-emergency, political-crisis, outage,
+  crime and terror stories name, rather than every place any article names.
+  A theme allowlist, a recurrence check and a tone check keep about one
+  article in six. Each article counts once per map cell, and GKG records now
+  carry their headline. GKG downloads about 470 MB a day.
+- **Fewer, firmer GDELT event markers.** GDELT Events keeps only protests
+  and violence (CAMEO 14, 18–20) that are an article's lead event. Force
+  posture, recalled ambassadors and arrests (CAMEO 15–17) no longer appear,
+  and GDELT no longer adds to the "disruption" kind. About 40% of the
+  previous markers remain.
+- **GDELT DOC and Bluesky are out of the default build.** GKG replaces
+  DOC, which only knew each article's publisher country. Bluesky's
+  word-matched firehose counts were the weakest chatter signal. Both remain
+  available as `gdelt-doc-live` and `bluesky-live` build features.
+- **GDELT data arrives sooner after launch.** The Events and GKG downloads
+  run side by side and share one read of GDELT's update pointer, instead of
+  waiting on each other and on DOC.
+
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a
   region lists each family on its own line, never a combined total. Esc

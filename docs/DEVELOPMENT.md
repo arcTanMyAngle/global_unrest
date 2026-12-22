@@ -19,11 +19,13 @@ then run:
 cargo run -p global-signal-desktop
 ~~~
 
-The desktop enables GDELT, ACLED, NOAA, IODA, Bluesky, Telegram, the Daily
-Events Gemini path, on-demand media search, and the Windows player path by
-default. Credentials still control whether ACLED, Telegram, and Gemini
-generation are available. GDELT, NOAA, IODA, Bluesky, and the keyless GDELT
-media search leg are available without credentials.
+The desktop enables GDELT Events and GKG, UCDP, city crime, Wikipedia, NOAA,
+IODA, Telegram, the Daily Events Gemini path, on-demand media search, and the
+Windows player path by default. GDELT DOC attention (`gdelt-doc-live`) and
+Bluesky chatter (`bluesky-live`) are opt-in; add them with
+`--features gdelt-doc-live,bluesky-live`. Credentials still control whether
+UCDP, Telegram, and Gemini generation are available. GDELT, NOAA, IODA,
+Bluesky, and the keyless GDELT media search leg need no credentials.
 
 Live updates begin automatically. Set LES_ONLINE=0 or LES_ONLINE=false to
 start with scheduled ingest polling paused; cached real data remains visible.
@@ -85,7 +87,7 @@ Other documents link here rather than restating the list.
 Feature-wiring changes also need no-default-features coverage:
 
 ~~~sh
-cargo test -p global-signal-desktop -p workers --no-default-features --features "workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
+cargo test -p global-signal-desktop -p workers --no-default-features --features "workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gdelt-doc-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live"
 ~~~
 
 CI tests each source feature by itself, the complete union, and the

@@ -128,9 +128,17 @@ coordinates that must never render as points), and themes stay
 **document-level**, because GKG exposes no theme-to-location edge and inferring
 one from character offsets is ambiguous. See
 [ADR-0002](adr/0002-gdelt-gkg-over-geo.md). The implementation is M9.1, behind the
-opt-in `gkg-live` feature: GKG rows enter as `MediaAttention` with
+`gkg-live` feature (a desktop default since 2026-12-22): only articles that
+pass a civic-attention theme gate enter, one record per article per H3 cell
+(docs/DATA_MODEL.md), and GKG rows enter as `MediaAttention` with
 `MentionedPlace` and render spatially, while the DOC `PublisherOrigin`
-exclusion stays in force — DOC still resolves only the publisher.
+exclusion stays in force — DOC still resolves only the publisher, and since
+2026-12-22 the desktop builds the DOC leg only with the opt-in
+`gdelt-doc-live` feature.
+
+GDELT Events stays in `RecordedEvent` and feeds `unrest_score`, but only its
+protest and violence roots (CAMEO 14, 18–20) that are an article's root event;
+it no longer emits `Disruption` (docs/SCORING.md).
 
 NOAA alerts and city crime totals are `ReportingJurisdiction`. ACLED, UCDP GED, GDELT Events,
 Wikipedia current events (country precision), and IODA are `EventSite`. Chatter rollups are `MentionedPlace` — a place named in

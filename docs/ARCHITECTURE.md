@@ -127,7 +127,10 @@ server flood waits of at most 5 s, and usernames resolve once per session
 rather than once per sweep. The connect and authorization check before the
 sweep are not yet bounded. GDELT Events/GKG dumps are read
 from `storage.googleapis.com/data.gdeltproject.org`, not the host named in
-`lastupdate.txt`.
+`lastupdate.txt`. Inside the GDELT lane's one cycle the legs run concurrently
+on the worker's current-thread runtime (`tokio::join!`): `lastupdate.txt` is
+read once and shared by the Events and GKG downloads, and the opt-in DOC query
+runs beside them, so the cycle takes as long as its slowest leg.
 
 ## Data flow and evidence boundaries
 
@@ -214,7 +217,7 @@ contract and the ACLED public-serving guard.
 | crates/core-types | Domain types, source traits, event identifiers, precision, RegionBucket, and safe video/embed classification. No I/O. |
 | crates/geo-utils | Equirectangular viewport math, H3 assignment, antimeridian handling, country lookup, and bundled city/country indexes. |
 | crates/source-fixtures | Deterministic test fixtures and generator. It is never linked into the production desktop path. |
-| crates/source-gdelt | GDELT DOC attention and Events dump client, normalization, cadence, rate limiting, and backoff. |
+| crates/source-gdelt | GDELT Events and GKG dump clients, the GKG civic-theme gate, the opt-in DOC attention client, normalization, cadence, rate limiting, and backoff. |
 | crates/source-acled | Authorized ACLED OAuth adapter; never stores ACLED notes. |
 | crates/source-ucdp | Token-gated UCDP GED adapter; openly licensed for research reuse with attribution. |
 | crates/source-wikipedia | Keyless Portal:Current events adapter: parses each day's wikitext into items, resolves each to one country with a deterministic scored resolver (topics, locative phrases, nationality words, bundled cities as country evidence; a tie or a place with no bundled geometry is left unplaced), emits country-precision recorded events labelled with their story. |

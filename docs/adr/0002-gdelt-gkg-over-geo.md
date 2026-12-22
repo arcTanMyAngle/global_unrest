@@ -1,6 +1,7 @@
 # ADR-0002: GDELT geography comes from GKG 2.1, not GEO 2.0
 
-**Status:** Accepted and implemented (M9.1, `gkg-live`). This record replaces
+**Status:** Accepted and implemented (M9.1, `gkg-live`, a desktop default
+feature since 2026-12-22). This record replaces
 the former `docs/GDELT_GEO_GKG.md` spike write-up; the raw captures it was
 measured from stay in `crates/source-gdelt/tests/data/spike-a2/` with per-file
 provenance in that directory's `README.md`. Captures: 2026-08-19.
@@ -43,12 +44,14 @@ Three constraints are part of the decision:
   primary key and the 15-minute file name plus ETag is the coverage-ledger
   unit.
 - **Volume.** Compressed transfer: English ~470 MB/day (2.5–7.8 MB per file),
-  translation ~814 MB/day. Parsing is negligible next to download, which is
-  why `gkg-live` is opt-in and absent from the desktop defaults. The
+  translation ~814 MB/day. Parsing is negligible next to download. `gkg-live`
+  was opt-in for that reason until 2026-12-22, when it became the desktop's
+  default attention feed (the workers keep it opt-in). The
   translation stream is separate (`-T` record ids) and therefore optional.
 - **Column order.** idx7 `V1THEMES`, idx8 `V2ENHANCEDTHEMES`, idx9
   `V1LOCATIONS`, idx10 `V2ENHANCEDLOCATIONS`: themes precede locations and the
-  V1/V2 pairs interleave.
+  V1/V2 pairs interleave. idx15 is `V1.5TONE`, and `V2EXTRASXML` (the page
+  title) is the last of 27 columns, idx26.
 
 ### Historical addressability
 
@@ -73,8 +76,11 @@ fetch, not a search, and needs no query API.
 
 ## Consequences
 
-- GKG ingest is a separate opt-in leg (`gkg-live`) on top of the always-on DOC
-  and Events legs, with a restartable backfill driven by the coverage ledger.
+- GKG ingest is a separate leg (`gkg-live`, on by default in the desktop) beside
+  the Events leg, with a restartable backfill driven by the coverage ledger.
+- GKG tags every article it reads, so an article enters only through the
+  civic-attention gate in `source-gdelt::gkg_themes` (theme allowlist,
+  recurrence, tone); about one in six passes.
 - GKG mention rows are attention, rendered by per-mention precision; they never
   feed event counts.
 - Anyone debugging a GEO 2.0 request should stop: the endpoint is gone.

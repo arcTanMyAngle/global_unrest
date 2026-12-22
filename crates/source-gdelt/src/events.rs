@@ -6,12 +6,22 @@
 //! names the current one. Each row is one CAMEO-coded event with real
 //! `ActionGeo` coordinates and a geo type that maps to our precision levels.
 //!
-//! We keep only rows that are genuine unrest signals — **protests and
-//! material-conflict** events (see [`cameo_kind`]) — and skip cooperative and
-//! low-grade verbal events rather than flooding the store with them (the brief
-//! is about unrest/event signals, and this bounds volume for retention). A
-//! skipped row is `Ok(vec![])`, not a failure; a genuinely malformed row is an
-//! `Err` the caller writes to `ingest_log`. Nothing is silently dropped.
+//! We keep only rows that are genuine unrest signals: **protests, assaults,
+//! fights and mass violence** (CAMEO roots 14 and 18–20, see [`cameo_kind`]),
+//! and only the row GDELT marks as an article's root event (`IsRootEvent`,
+//! the event in its lead paragraph rather than background it recounts).
+//! Cooperation, verbal conflict, and the "exhibit force", "reduce relations"
+//! and "coerce" roots (15–17: troop movements, recalled ambassadors, arrests,
+//! sanctions) are skipped rather than stored. Machine coding is noisy at
+//! those roots, and none of them is unrest on the ground. A skipped row is
+//! `Ok(vec![])`, not a failure; a genuinely malformed row is an `Err` the
+//! caller writes to `ingest_log`. Nothing is silently dropped.
+//!
+//! There is deliberately **no `NumSources` floor**. GDELT writes an event
+//! once, the first time it is seen, so `NumSources` in a fresh 15-minute dump
+//! is 1 on about 99% of rows: a floor of 3 kept 0–1 events per window in four
+//! live windows (2026-12-22). Corroboration would need the Mentions feed,
+//! counted across later windows.
 //!
 //! Parsing/normalization/unzip here are pure and offline-testable; only
 //! [`crate::GdeltSource::fetch_events`] touches the network.
@@ -30,6 +40,7 @@ use crate::country;
 /// (0-based), from the GDELT 2.0 Event codebook:
 const COL_GLOBALEVENTID: usize = 0;
 const COL_SQLDATE: usize = 1;
+const COL_ISROOTEVENT: usize = 25;
 const COL_EVENTROOTCODE: usize = 28;
 const COL_GOLDSTEIN: usize = 30;
 const COL_NUMSOURCES: usize = 32;
@@ -168,16 +179,24 @@ pub fn rows(csv: &str) -> impl Iterator<Item = &str> {
 }
 
 /// CAMEO EventRootCode → our coarse kind, keeping **only unrest signals**:
-/// protests (root 14) and material-conflict events (roots 15–20). Cooperative
-/// (01–08) and low-grade verbal (09–13) roots return `None` → the row is
-/// skipped, not stored (rationale in this module's header).
+/// protests (root 14) and assaults, fights and mass violence (roots 18–20).
+/// Everything else returns `None` → the row is skipped, not stored: the
+/// cooperative (01–08) and verbal-conflict (09–13) roots, and 15 "exhibit
+/// force", 16 "reduce relations" and 17 "coerce", which are state posture
+/// and policing rather than unrest (rationale in this module's header).
+/// GDELT Events therefore never produces `Disruption`.
 pub fn cameo_kind(root_code: &str) -> Option<EventKind> {
     match root_code.trim().parse::<u8>().ok()? {
-        14 => Some(EventKind::Protest),         // PROTEST
-        15 | 16 => Some(EventKind::Disruption), // exhibit force / reduce relations
-        17..=20 => Some(EventKind::Conflict),   // coerce / assault / fight / mass violence
-        _ => None,                              // cooperation + weak verbal conflict
+        14 => Some(EventKind::Protest),       // PROTEST
+        18..=20 => Some(EventKind::Conflict), // assault / fight / mass violence
+        _ => None,                            // cooperation, verbal conflict, 15–17
     }
+}
+
+/// `IsRootEvent`: `1` when the event comes from the article's lead
+/// paragraph, `0` for background the article recounts.
+pub fn is_root_event(flag: &str) -> bool {
+    flag.trim() == "1"
 }
 
 /// ActionGeo type → precision + confidence. Types: 1 COUNTRY, 2 US-state,
@@ -213,6 +232,9 @@ pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
     let Some(kind) = cameo_kind(get(COL_EVENTROOTCODE)) else {
         return Ok(Vec::new());
     };
+    if !is_root_event(get(COL_ISROOTEVENT)) {
+        return Ok(Vec::new());
+    }
     // Ungeocoded rows carry no usable location; skip (not a failure).
     let Some((precision, confidence)) = geo_precision(get(COL_ACTIONGEO_TYPE)) else {
         return Ok(Vec::new());
@@ -350,6 +372,7 @@ mod tests {
         row(&[
             (COL_GLOBALEVENTID, "1000001"),
             (COL_SQLDATE, "20260620"),
+            (COL_ISROOTEVENT, "1"),
             (COL_EVENTROOTCODE, "14"),
             (COL_GOLDSTEIN, "-6.5"),
             (COL_NUMSOURCES, "6"),
@@ -397,14 +420,12 @@ mod tests {
     #[test]
     fn cameo_mapping_covers_kept_and_skipped_roots() {
         assert_eq!(cameo_kind("14"), Some(EventKind::Protest));
-        assert_eq!(cameo_kind("15"), Some(EventKind::Disruption));
-        assert_eq!(cameo_kind("16"), Some(EventKind::Disruption));
-        assert_eq!(cameo_kind("17"), Some(EventKind::Conflict));
         assert_eq!(cameo_kind("18"), Some(EventKind::Conflict));
         assert_eq!(cameo_kind("19"), Some(EventKind::Conflict));
         assert_eq!(cameo_kind("20"), Some(EventKind::Conflict));
-        // Cooperation and weak verbal conflict are not unrest signals.
-        for r in ["01", "04", "08", "09", "11", "13"] {
+        // Cooperation, verbal conflict, force posture, reduced relations and
+        // coercion are not unrest signals.
+        for r in ["01", "04", "08", "09", "11", "13", "15", "16", "17"] {
             assert_eq!(cameo_kind(r), None, "root {r} should be skipped");
         }
         assert_eq!(cameo_kind("not-a-code"), None);
@@ -425,9 +446,26 @@ mod tests {
     }
 
     #[test]
+    fn background_event_is_skipped() {
+        let r = row(&[
+            (COL_GLOBALEVENTID, "1000008"),
+            (COL_ISROOTEVENT, "0"),
+            (COL_EVENTROOTCODE, "19"),
+            (COL_ACTIONGEO_TYPE, "3"),
+            (COL_ACTIONGEO_COUNTRYCODE, "FR"),
+            (COL_ACTIONGEO_LAT, "48.8566"),
+            (COL_ACTIONGEO_LONG, "2.3522"),
+            (COL_DATEADDED, "20260620081500"),
+        ]);
+        assert!(normalize(&r).unwrap().is_empty());
+        assert!(!normalize(&protest_row()).unwrap().is_empty());
+    }
+
+    #[test]
     fn ungeocoded_row_is_skipped() {
         let r = row(&[
             (COL_GLOBALEVENTID, "1000007"),
+            (COL_ISROOTEVENT, "1"),
             (COL_EVENTROOTCODE, "19"),
             (COL_ACTIONGEO_TYPE, ""), // no geo
             (COL_DATEADDED, "20260620081500"),
@@ -439,6 +477,7 @@ mod tests {
     fn country_precision_row_has_no_admin1() {
         let r = row(&[
             (COL_GLOBALEVENTID, "1000005"),
+            (COL_ISROOTEVENT, "1"),
             (COL_EVENTROOTCODE, "18"),
             (COL_ACTIONGEO_TYPE, "1"),
             (COL_ACTIONGEO_COUNTRYCODE, "RS"),
@@ -469,6 +508,7 @@ mod tests {
         // Out-of-range coordinates on a geocoded, kept row.
         let bad = row(&[
             (COL_GLOBALEVENTID, "1000006"),
+            (COL_ISROOTEVENT, "1"),
             (COL_EVENTROOTCODE, "19"),
             (COL_ACTIONGEO_TYPE, "3"),
             (COL_ACTIONGEO_COUNTRYCODE, "FR"),

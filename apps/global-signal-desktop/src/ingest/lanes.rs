@@ -13,9 +13,7 @@ use core_types::{
 use source_gdelt::{GdeltSource, sched};
 use tokio::time::Instant;
 
-use super::{
-    BLUESKY_POLL_SECS, DOC_LOOKBACK_MINS, IngestMsg, LOG_TARGET, SourceStatus, TELEGRAM_POLL_SECS,
-};
+use super::{BLUESKY_POLL_SECS, IngestMsg, LOG_TARGET, SourceStatus, TELEGRAM_POLL_SECS};
 
 /// Failure-retry policy for a source. The slow sources (UCDP, city crime,
 /// Wikipedia) start at a minute and cap at an hour, so a failing 12–24 h
@@ -454,93 +452,135 @@ fn cycle_detail(count: usize, noun: &str, partial: Option<&str>) -> String {
     }
 }
 
-/// One GDELT cycle (DOC attention, then the Events dump, then — with
-/// `gkg-live` — the GKG dump), as a [`CycleReport`] whose success cadence is
-/// the wait to the feed's next 15-minute slot.
+/// What one GDELT leg (DOC, Events or GKG) contributed to a cycle.
+#[derive(Default)]
+struct LegOutput {
+    events: Vec<GeoTemporalEvent>,
+    failures: Vec<IngestFailure>,
+    coverage: Vec<storage::CoverageWindow>,
+    /// The leg's status-line label and error, when its fetch failed.
+    error: Option<(&'static str, SourceError)>,
+}
+
+/// One GDELT cycle, as a [`CycleReport`] whose success cadence is the wait
+/// to the feed's next 15-minute slot.
+///
+/// The legs run concurrently: the Events and (with `gkg-live`) GKG dumps
+/// share one read of `lastupdate.txt` and then download side by side from
+/// Cloud Storage, while the opt-in DOC leg (`gdelt-doc-live`) talks to
+/// `api.gdeltproject.org`, whose TLS handshake alone takes 8–10 s. Run in
+/// sequence, the first markers waited on all of them.
 pub(super) async fn gdelt_cycle(gdelt: &GdeltSource, limiter: &sched::Limiter) -> CycleReport {
     limiter.until_ready().await;
-
     let now = Utc::now();
+
+    #[cfg(feature = "gdelt-doc-live")]
+    let legs = {
+        let (doc, mut legs) = tokio::join!(doc_leg(gdelt, now), dump_legs(gdelt));
+        legs.insert(0, doc);
+        legs
+    };
+    #[cfg(not(feature = "gdelt-doc-live"))]
+    let legs = dump_legs(gdelt).await;
+
+    finish_gdelt_cycle(now, legs)
+}
+
+/// The DOC attention leg (publisher-country attention, opt-in).
+#[cfg(feature = "gdelt-doc-live")]
+async fn doc_leg(gdelt: &GdeltSource, now: DateTime<Utc>) -> LegOutput {
+    /// How far back each DOC poll looks. Overlapping successive windows
+    /// guarantees no gaps at the 15-minute boundary; storage dedup absorbs
+    /// the overlap.
+    const DOC_LOOKBACK_MINS: i64 = 60;
     let window = TimeWindow::new(now - ChronoDuration::minutes(DOC_LOOKBACK_MINS), now);
     let filters = SourceFilters::default();
-
-    let mut events = Vec::new();
-    let mut failures = Vec::new();
-    let mut coverage: Vec<storage::CoverageWindow> = Vec::new();
-    let mut doc_err = None;
-    let mut events_err = None;
-
-    let doc_config = source_gdelt::config_hash(&[
-        source_gdelt::COVERAGE_PROVIDER_DOC,
-        &gdelt.doc_query(window, &filters).query,
-    ]);
-    match gdelt.fetch(window, &filters).await {
+    let query = gdelt.doc_query(window, &filters).query;
+    let config = source_gdelt::config_hash(&[source_gdelt::COVERAGE_PROVIDER_DOC, &query]);
+    let mut out = LegOutput::default();
+    let (status, detail) = match gdelt.fetch(window, &filters).await {
         Ok(raws) => {
             let (e, f) = storage::partition_normalized(gdelt, &raws);
-            events.extend(e);
-            failures.extend(f);
-            coverage.push(cover(
-                source_gdelt::COVERAGE_PROVIDER_DOC,
-                &doc_config,
-                window.start.timestamp(),
-                window.end.timestamp(),
-                storage::CoverageStatus::Ok,
-                None,
-            ));
+            out.events = e;
+            out.failures = f;
+            (storage::CoverageStatus::Ok, None)
         }
         Err(e) => {
-            failures.push(fetch_failure(
-                "doc",
-                &e,
-                gdelt.doc_query(window, &filters).query,
-            ));
+            out.failures.push(fetch_failure("doc", &e, query));
             let detail = e.to_string();
-            doc_err = Some(e);
-            coverage.push(cover(
-                source_gdelt::COVERAGE_PROVIDER_DOC,
-                &doc_config,
-                window.start.timestamp(),
-                window.end.timestamp(),
-                storage::CoverageStatus::Failed,
-                Some(detail),
-            ));
+            out.error = Some(("DOC", e));
+            (storage::CoverageStatus::Failed, Some(detail))
         }
-    }
-    match gdelt.fetch_events().await {
-        Ok(fetched) => {
-            let (e, f) = storage::partition_normalized(gdelt, &fetched.rows);
-            events.extend(e);
-            failures.extend(f);
-            coverage.push(cover(
-                source_gdelt::COVERAGE_PROVIDER_EVENTS,
-                &source_gdelt::config_hash(&[source_gdelt::COVERAGE_PROVIDER_EVENTS]),
-                fetched.window_start,
-                fetched.window_end,
-                storage::CoverageStatus::Ok,
-                fetched.etag,
-            ));
-        }
+    };
+    out.coverage.push(cover(
+        source_gdelt::COVERAGE_PROVIDER_DOC,
+        &config,
+        window.start.timestamp(),
+        window.end.timestamp(),
+        status,
+        detail,
+    ));
+    out
+}
+
+/// The dump legs: read `lastupdate.txt` once, then fetch the Events export
+/// and, with `gkg-live`, the GKG file it names, concurrently. A failed
+/// pointer read fails both, reported as one `lastupdate` leg.
+async fn dump_legs(gdelt: &GdeltSource) -> Vec<LegOutput> {
+    let refs = match gdelt.fetch_lastupdate().await {
+        Ok(refs) => refs,
         Err(e) => {
-            failures.push(fetch_failure(
-                "events",
+            let failure = fetch_failure(
+                "lastupdate",
                 &e,
                 source_gdelt::EVENTS_LASTUPDATE_URL.to_owned(),
-            ));
-            events_err = Some(e);
+            );
+            return vec![LegOutput {
+                failures: vec![failure],
+                error: Some(("lastupdate", e)),
+                ..LegOutput::default()
+            }];
         }
-    }
-    // GKG is a supplementary attention leg: a failure here is recorded in
-    // `ingest_log` but does not degrade the app — DOC attention and Events
-    // still stand on their own.
+    };
+    let events = gdelt.fetch_events_from(&refs);
     #[cfg(feature = "gkg-live")]
-    match gdelt.fetch_gkg().await {
+    let (events, gkg) = tokio::join!(events, gdelt.fetch_gkg_from(&refs));
+    #[cfg(not(feature = "gkg-live"))]
+    let events = events.await;
+
+    let mut legs = vec![dump_leg(
+        gdelt,
+        source_gdelt::COVERAGE_PROVIDER_EVENTS,
+        "Events",
+        events,
+    )];
+    #[cfg(feature = "gkg-live")]
+    legs.push(dump_leg(
+        gdelt,
+        source_gdelt::COVERAGE_PROVIDER_GKG,
+        "GKG",
+        gkg,
+    ));
+    legs
+}
+
+/// Normalize one fetched dump into a [`LegOutput`]. `provider` is the
+/// coverage-ledger key (`events`/`gkg`), `label` the status-line name.
+fn dump_leg(
+    gdelt: &GdeltSource,
+    provider: &'static str,
+    label: &'static str,
+    fetched: Result<source_gdelt::DumpFetch, SourceError>,
+) -> LegOutput {
+    let mut out = LegOutput::default();
+    match fetched {
         Ok(fetched) => {
             let (e, f) = storage::partition_normalized(gdelt, &fetched.rows);
-            events.extend(e);
-            failures.extend(f);
-            coverage.push(cover(
-                source_gdelt::COVERAGE_PROVIDER_GKG,
-                &source_gdelt::config_hash(&[source_gdelt::COVERAGE_PROVIDER_GKG]),
+            out.events = e;
+            out.failures = f;
+            out.coverage.push(cover(
+                provider,
+                &source_gdelt::config_hash(&[provider]),
                 fetched.window_start,
                 fetched.window_end,
                 storage::CoverageStatus::Ok,
@@ -548,12 +588,30 @@ pub(super) async fn gdelt_cycle(gdelt: &GdeltSource, limiter: &sched::Limiter) -
             ));
         }
         Err(e) => {
-            failures.push(fetch_failure(
-                "gkg",
+            out.failures.push(fetch_failure(
+                provider,
                 &e,
                 source_gdelt::EVENTS_LASTUPDATE_URL.to_owned(),
             ));
+            out.error = Some((label, e));
         }
+    }
+    out
+}
+
+/// Fold the legs into one report. The source is degraded only when every leg
+/// failed; a cycle where some failed is `partial` and names them.
+fn finish_gdelt_cycle(now: DateTime<Utc>, legs: Vec<LegOutput>) -> CycleReport {
+    let attempted = legs.len();
+    let mut events = Vec::new();
+    let mut failures = Vec::new();
+    let mut coverage = Vec::new();
+    let mut errors = Vec::new();
+    for leg in legs {
+        events.extend(leg.events);
+        failures.extend(leg.failures);
+        coverage.extend(leg.coverage);
+        errors.extend(leg.error);
     }
 
     // On success the "cadence" is the wait to the next feed slot.
@@ -562,27 +620,28 @@ pub(super) async fn gdelt_cycle(gdelt: &GdeltSource, limiter: &sched::Limiter) -
         sched::FEED_INTERVAL_SECS,
         sched::FEED_LAG_SECS,
     );
-    let summary = errors_summary(&doc_err, &events_err);
-    let (error, detail, partial) = match (doc_err, events_err) {
-        // Only both halves failing degrades the source.
-        (Some(doc), Some(ev)) => (
-            Some(pick_backoff_error(doc, ev)),
-            format!("degraded — showing cached data · {summary}"),
-            false,
-        ),
-        _ if summary.is_empty() => (
+    let summary = errors_summary(&errors);
+    let (error, detail, partial) = if errors.is_empty() {
+        (
             None,
             format!("online · {} records fetched", events.len()),
             false,
-        ),
-        _ => (
+        )
+    } else if errors.len() == attempted {
+        (
+            Some(pick_backoff_error(errors)),
+            format!("degraded — showing cached data · {summary}"),
+            false,
+        )
+    } else {
+        (
             None,
             format!(
                 "online · {} records fetched · partial: {summary}",
                 events.len()
             ),
             true,
-        ),
+        )
     };
     CycleReport {
         started: now,
@@ -605,7 +664,7 @@ pub(super) async fn gdelt_cycle(gdelt: &GdeltSource, limiter: &sched::Limiter) -
 /// DOC query emptied the entire media-attention half of the dashboard for a
 /// whole session that way, while the app reported itself online. There is no
 /// `RawRecord` to attribute, so the excerpt carries the request instead (the
-/// DOC query expression, or the Events pointer URL) — the thing you need to
+/// DOC query expression, or the dump pointer URL) — the thing you need to
 /// know to reproduce it. Volume is bounded by the scheduler's backoff.
 fn fetch_failure(half: &str, err: &SourceError, request: String) -> IngestFailure {
     IngestFailure {
@@ -638,27 +697,24 @@ fn cover(
     }
 }
 
-/// Choose which error drives backoff: a `RateLimited` (so its `Retry-After` is
-/// honored) wins, otherwise the DOC error.
-fn pick_backoff_error(doc_err: SourceError, events_err: SourceError) -> SourceError {
-    if !matches!(doc_err, SourceError::RateLimited { .. })
-        && matches!(events_err, SourceError::RateLimited { .. })
-    {
-        events_err
-    } else {
-        doc_err
-    }
+/// Choose which leg's error drives backoff: a `RateLimited` (so its
+/// `Retry-After` is honored) wins, otherwise the first. `errors` is never
+/// empty: only a cycle where every leg failed calls this.
+fn pick_backoff_error(mut errors: Vec<(&'static str, SourceError)>) -> SourceError {
+    let i = errors
+        .iter()
+        .position(|(_, e)| matches!(e, SourceError::RateLimited { .. }))
+        .unwrap_or(0);
+    errors.swap_remove(i).1
 }
 
-fn errors_summary(doc_err: &Option<SourceError>, events_err: &Option<SourceError>) -> String {
-    let mut parts = Vec::new();
-    if let Some(e) = doc_err {
-        parts.push(format!("DOC: {}", compact_error(e)));
-    }
-    if let Some(e) = events_err {
-        parts.push(format!("Events: {}", compact_error(e)));
-    }
-    parts.join("; ")
+/// `DOC: …; Events: …` for the legs that failed.
+fn errors_summary(errors: &[(&'static str, SourceError)]) -> String {
+    errors
+        .iter()
+        .map(|(label, e)| format!("{label}: {}", compact_error(e)))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Status-line form of a source error: the request URL is dropped, but the
@@ -750,6 +806,64 @@ mod tests {
             "online · 3 rollups this cycle · partial: 2/8 channels unread"
         );
         assert_eq!(record_noun(SourceId::Bluesky), "rollups");
+    }
+
+    fn failed_leg(label: &'static str, error: SourceError) -> LegOutput {
+        LegOutput {
+            error: Some((label, error)),
+            ..LegOutput::default()
+        }
+    }
+
+    #[test]
+    fn one_failed_gdelt_leg_is_partial_and_named() {
+        let report = finish_gdelt_cycle(
+            Utc::now(),
+            vec![
+                LegOutput::default(),
+                failed_leg("GKG", SourceError::Http("503 Service Unavailable".into())),
+            ],
+        );
+        assert!(report.error.is_none());
+        assert!(report.partial);
+        assert!(
+            report
+                .detail
+                .ends_with("partial: GKG: http error: 503 Service Unavailable"),
+            "{}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn every_gdelt_leg_failing_degrades_and_backs_off_on_a_rate_limit() {
+        let report = finish_gdelt_cycle(
+            Utc::now(),
+            vec![
+                failed_leg("Events", SourceError::Http("404".into())),
+                failed_leg(
+                    "GKG",
+                    SourceError::RateLimited {
+                        retry_after_secs: Some(120),
+                    },
+                ),
+            ],
+        );
+        assert!(!report.partial);
+        assert!(report.detail.starts_with("degraded"), "{}", report.detail);
+        assert!(matches!(
+            report.error,
+            Some(SourceError::RateLimited {
+                retry_after_secs: Some(120)
+            })
+        ));
+    }
+
+    #[test]
+    fn a_clean_gdelt_cycle_is_online() {
+        let report = finish_gdelt_cycle(Utc::now(), vec![LegOutput::default()]);
+        assert!(report.error.is_none() && !report.partial);
+        assert_eq!(report.detail, "online · 0 records fetched");
     }
 
     // ---- Scheduling under a fake clock -------------------------------------

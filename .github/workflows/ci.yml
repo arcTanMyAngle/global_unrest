@@ -45,9 +45,11 @@ jobs:
   # subset — enough to catch solo-feature and cross-feature breakage without
   # the combinatorial blowup of all subsets.
   #
-  # Note: the desktop app enables all of these by default, so `check` above
-  # already compiles the union; this job is what covers each feature *alone*
-  # and the worker binary, whose features stay opt-in.
+  # Note: the desktop app enables most of these by default, so `check` above
+  # compiles nearly the union; this job is what covers each feature *alone*,
+  # the desktop's opt-in `bluesky-live` and `gdelt-doc-live`, and the worker
+  # binary, whose features stay opt-in. `gdelt-doc-live` is desktop-only
+  # (the worker has no DOC switch), hence package-qualified.
   #
   # `gemini-live` and `media-live` are package-qualified because they exist
   # only on the desktop app — the worker has neither a Daily Events page nor
@@ -75,11 +77,12 @@ jobs:
             "bluesky-live",
             "telegram-live",
             "gkg-live",
+            "global-signal-desktop/gdelt-doc-live",
             "global-signal-desktop/gemini-live",
             "global-signal-desktop/media-live",
             "global-signal-desktop/video-embed",
             "global-signal-desktop/tiles-live",
-            "workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live",
+            "workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gdelt-doc-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live",
           ]
     runs-on: ubuntu-latest
     steps:

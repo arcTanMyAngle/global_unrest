@@ -17,7 +17,7 @@ default = [
     "wikipedia-live",
     "noaa-live",
     "ioda-live",
-    "bluesky-live",
+    "gkg-live",
     "telegram-live",
     "gemini-live",
     "media-live",
@@ -38,8 +38,10 @@ wikipedia-live = ["dep:source-wikipedia", "source-wikipedia/live"]
 noaa-live = ["dep:source-noaa", "source-noaa/live"]
 # IODA internet-outage events (optional layer, keyless): country-precision.
 ioda-live = ["dep:source-ioda", "source-ioda/live"]
-# Bluesky Jetstream chatter volume (optional layer, keyless): aggregate-only,
-# never individual posts (docs/SAFETY_AND_PRIVACY.md).
+# Bluesky Jetstream chatter volume (opt-in, keyless): aggregate-only, never
+# individual posts (docs/SAFETY_AND_PRIVACY.md). Out of the default build
+# since 2026-12-22: it counts word matches on the whole firehose, which is
+# crude next to the curated Telegram channels.
 bluesky-live = ["dep:source-bluesky", "source-bluesky/live"]
 # Telegram public-channel chatter volume (optional layer): aggregate-only,
 # same posture as Bluesky. Needs a one-time interactive login
@@ -64,10 +66,16 @@ video-embed = ["dep:wry"]
 # because the page and its types are built either way — the feature adds only
 # the network half, so a build without it shows an honest "search unavailable".
 media-live = ["media-search/live"]
-# GKG 2.1 story-location attention (M9.1): opt-in, off by default. `source-gdelt`
-# is not optional, so this is a pure cfg switch that adds the GKG ingest leg on
-# top of the always-on DOC + Events legs — ~470 MB/day of download when on,
-# which is why it is deliberately absent from `default`.
+# GDELT DOC 2.0 attention (opt-in): articles geocoded only to the publisher's
+# country, so its rows never reach the spatial layer, and the endpoint sheds
+# load with 429s and silently truncates windows (docs/ENGINEERING_NOTES.md).
+# Out of the default build since 2026-12-22; GKG replaces it. A pure cfg
+# switch: `source-gdelt` is always built.
+gdelt-doc-live = []
+# GKG 2.1 story-location attention (M9.1): the desktop's default attention
+# feed. `source-gdelt` is not optional, so this is a pure cfg switch that adds
+# the GKG ingest leg beside the Events leg. Costs ~470 MB/day of download
+# (one 2.5-7.8 MB file per 15 minutes); a build without it keeps Events only.
 gkg-live = []
 # NASA GIBS slippy-tile basemap (docs/BASEMAP.md Phase 2). The toggle itself is
 # off by default, so enabling the feature adds no traffic until the user turns
