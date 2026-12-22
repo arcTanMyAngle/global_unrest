@@ -146,6 +146,10 @@ Windows PowerShell helpers in `scripts/`; run each with
   files, not from keys saved in the real data dir. The exit code is
   live-report's failed-source count plus 100 for an early exit or forced stop,
   or 200 when the build or setup fails.
+- `watch-runs.ps1 [-RunId <id,id>] [-Detach]` waits for GitHub Actions
+  runs (default: every one still queued or running) with `gh run watch`,
+  then shows a Windows toast and writes `target/watch/last.txt`. `-Detach`
+  runs it hidden in the background, so nothing (and no agent) has to wait.
 - `live-report.ps1 -Log <stdout log> [-Out report.md]` summarizes a
   `RUST_LOG=info` desktop log per source; its exit code is the number of
   init-failed or failed sources.
@@ -165,6 +169,48 @@ Windows PowerShell helpers in `scripts/`; run each with
   first file write prints the restore command.
 - `generate-icon.ps1` and `install-shortcut.ps1` are described under
   [Windows launcher and icon](#windows-launcher-and-icon).
+
+### Build queue
+
+When several agent sessions (or worktrees) work at once, none of them runs
+cargo directly. Each submits a job, and one serial builder runs the jobs one
+at a time at BelowNormal priority on a shared target dir, so dependencies
+compile once and builds never compete for the CPU.
+
+~~~powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-submit.ps1 -Kind check -Wait
+powershell -ExecutionPolicy Bypass -File scripts/build-queue.ps1 -Status
+~~~
+
+- Kinds: `check` (`cargo check --workspace --all-targets`), `build`
+  (release desktop build; the exe is copied to `<worktree>\target\les-out\`),
+  `quick` (`gates.ps1 -Quick`) and `matrix` (`gates.ps1 -Matrix`), each run in
+  the submitting worktree. `-Package`/`-Features` narrow `check`/`build`.
+- `build-submit.ps1` starts the builder (`build-queue.ps1 -Serve -Detach`)
+  if it is not running. `-Wait` prints the result and log tail and exits with
+  the job's exit code (124 on `-TimeoutMinutes`, default 60).
+- The queue lives in the main checkout's `target\queue\` (`pending`,
+  `running`, `done`, `logs\<id>.log`, `server.log`), found from any worktree
+  through `git rev-parse --git-common-dir`. The shared target is
+  `target\shared\`; `CARGO_BUILD_JOBS` is 8 (`-Jobs`).
+- A newer pending job of the same kind for the same worktree supersedes an
+  older one. When the job's worktree differs from the previous job's, the
+  builder first runs `cargo clean -p` for every workspace member (see
+  ENGINEERING_NOTES on sharing a target dir); third-party deps stay built.
+- Guards before each job: it waits (polling every 30 s, logged) while free
+  RAM < 4 GB, commit charge > 85 % or the target's disk has < 60 GB free, and
+  when `target\shared` passes 40 GB it deletes the `incremental` dirs, then
+  `cargo clean`s the shared dir if still over. It exits after 20 idle minutes.
+- `build-queue.ps1 -Serve -DryRun` logs each job's command lines without
+  running them.
+- A failed job's done record gets a one-line `headline` from
+  `scripts/npu-summarize.py`, run after cargo exits and capped at 60 s. It
+  tries exact regexes first (rustc errors, panics, failed tests) and otherwise
+  asks a small local model on the NPU (`[npu] ...`, about 9 s); `-Wait`
+  prints it before the tail. It is skipped when `target\npu\venv` is missing.
+- Recreate that venv with `uv venv --python 3.12 target\npu\venv`, then
+  `uv pip install --python target\npu\venv\Scripts\python.exe openvino-genai huggingface_hub`,
+  then `target\npu\venv\Scripts\python.exe scripts\npu-setup.py`.
 
 ## Retention profiling harness
 
@@ -213,9 +259,11 @@ repository, is written by the app, and is shown only as set/not set.
 | RUST_LOG | Tracing filter, for example global_signal_desktop=debug. |
 | WGPU_BACKEND | Override the wgpu backend (dx12, vulkan, or gl) when a driver misbehaves. |
 | LES_DATA_DIR | Override the desktop data directory. |
+| LES_UI_SNAPSHOT_DIR | UI verification without the shared desktop (src/ui_snapshot.rs): the app polls this folder for a `request` script (`click X Y`, `move`, `scroll`, `key`, `wait N`, `snap NAME`) and writes `NAME.bmp` of its own frame. Works while the window is behind others (not minimized). Unset = inert. |
 | LES_ONLINE | Live updates default on; 0, false, or no starts with polling paused. |
 | LES_RETENTION_DAYS | Events retention cap in days, enforced to the UTC day (a lower bound, see DATA_MODEL.md). 0 or unset keeps all retained records. |
 | LES_GDELT_DOC_ENDPOINT / LES_GDELT_EVENTS_URL | Point scheduled GDELT ingest at a local/mock endpoint. They do not configure Media search. |
+| LES_MEDIA_GDELT_ENDPOINT | Point the Media page's GDELT DOC lookup at a local/mock endpoint (development only; unset = the public DOC API). Separate from the ingest overrides on purpose. |
 | ACLED_EMAIL / ACLED_PASSWORD | Worker only (`workers/acled-live`): authorized myACLED OAuth credentials. The desktop ignores them. |
 | LES_ACLED_TOKEN_URL / LES_ACLED_ENDPOINT | Local/mock ACLED OAuth or data endpoint. |
 | LES_ACLED_WINDOW | Inclusive fixed window, YYYY-MM-DD\|YYYY-MM-DD, for date-restricted ACLED accounts. |

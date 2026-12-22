@@ -1,4 +1,5 @@
-//! "About" — attributions, licence, version.
+//! "About" — what the app is, what stays on this computer, and whose data
+//! it shows (attributions, licence, version).
 //!
 //! Every line here comes from `core_types::attribution`, which is the single
 //! table of who owns what data. Nothing is restated locally, because a second
@@ -13,10 +14,9 @@
 
 use crate::app::App;
 use core_types::{ACCESS_DATE_SLOT, AttributionSubject, SourceAttribution, attribution_for};
-use egui::{Color32, RichText, Ui};
+use egui::{RichText, Ui};
 
-const TEXT_DIM: Color32 = Color32::from_rgb(148, 155, 168);
-const TEXT_LEAD: Color32 = Color32::from_rgb(216, 221, 231);
+use crate::style::{TEXT_DIM, TEXT_STRONG as TEXT_LEAD};
 
 /// Public-domain data bundled into the binary rather than fetched, so it has
 /// no row in the source table (that table is about *feeds*). Credited here
@@ -82,121 +82,180 @@ fn accessed_on(app: &App, subject: AttributionSubject) -> Option<chrono::NaiveDa
     chrono::DateTime::from_timestamp(epoch, 0).map(|dt| dt.date_naive())
 }
 
+/// What stays on this computer and what leaves it, in plain words. Every
+/// line is a fact from docs/SAFETY_AND_PRIVACY.md (hard rules 2, 5 and 6,
+/// "Third-party processing", "On-demand media lookup"); simplify the wording
+/// here, never the facts.
+const PRIVACY: [(&str, &str); 5] = [
+    (
+        "Your map lives on this computer. ",
+        "Everything it shows is kept in a local database in the app's data folder.",
+    ),
+    (
+        "Headlines and counts, not articles. ",
+        "It keeps titles, links, outlets and counts, never full article text.",
+    ),
+    (
+        "Social feeds are counted, not collected. ",
+        "No post, message, author or handle is stored, only how many mentioned a place.",
+    ),
+    (
+        "Only Daily Events sends stored data out, and only when you ask. ",
+        "It sends Google Gemini a bounded set of counts and headlines for one day. \
+         Social chatter is never part of it.",
+    ),
+    (
+        "Media searches are not saved. ",
+        "A search sends only the place, topic and time window you chose; results \
+         last until your next search or until you close the app.",
+    ),
+];
+
 pub fn show(app: &App, ui: &mut Ui) {
-    ui.label(RichText::new("Live Earth Signals").strong().size(16.0));
-    ui.label(
-        RichText::new(format!(
-            "version {} · licensed {}",
-            env!("CARGO_PKG_VERSION"),
-            env!("CARGO_PKG_LICENSE"),
-        ))
-        .color(TEXT_DIM)
-        .small(),
-    );
-    ui.add_space(6.0);
+    ui.set_max_width(820.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Live Earth Signals")
+                .size(22.0)
+                .strong()
+                .color(TEXT_LEAD),
+        );
+        crate::settings_screen::pill(
+            ui,
+            &format!("v{}", env!("CARGO_PKG_VERSION")),
+            crate::style::ACCENT,
+        );
+    });
     ui.label(
         RichText::new(
-            "This application displays data owned by other people. Their terms \
-             are listed below, and where a citation is mandated it is printed \
-             exactly as required.",
+            "See the signal. Question the story. A live map of news attention, \
+             reported events, official alerts and counted chatter, kept apart.",
         )
         .color(TEXT_DIM),
     );
-    ui.add_space(8.0);
+    ui.label(
+        RichText::new(format!(
+            "Free software, licensed {}.",
+            env!("CARGO_PKG_LICENSE")
+        ))
+        .small()
+        .color(TEXT_DIM),
+    );
+    ui.add_space(10.0);
 
     egui::ScrollArea::vertical()
-        .max_height(440.0)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.label(RichText::new("Required attributions").strong());
-            ui.label(
-                RichText::new(
-                    "Rendered verbatim, as the upstream terms require. Do not \
-                     reword these when quoting the application.",
-                )
-                .color(TEXT_DIM)
-                .small(),
-            );
-            for (subject, attr) in listed() {
-                // Borrows for every row but one whose template has a date
-                // slot to fill; one small string while this window is open
-                // is the whole cost.
-                let Some(text) = attr.citation(accessed_on(app, subject)) else {
-                    continue;
-                };
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(format!("{} — {}", attr.display_name, leg(subject)))
-                        .color(TEXT_LEAD)
-                        .small(),
-                );
-                // Monospace so it reads as a quoted citation rather than as
-                // our own prose, and is obviously the thing to copy.
-                ui.label(RichText::new(text.as_ref()).monospace().color(TEXT_LEAD));
-                if text.contains(ACCESS_DATE_SLOT) {
-                    // Nothing has been fetched from this source in this
-                    // install, so there is no access date to assert. Say who
-                    // has to fill it rather than inventing one.
-                    ui.label(
-                        RichText::new(
-                            "No successful fetch here yet — put in the date you \
-                             accessed the data before quoting this.",
-                        )
-                        .color(TEXT_DIM)
-                        .small(),
-                    );
+            section(ui, "What stays on your computer");
+            crate::settings_screen::card(ui, |ui| {
+                for (lead, text) in PRIVACY {
+                    ui.horizontal(|ui| {
+                        crate::style::dot_swatch(ui, crate::style::GOOD);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new(lead).strong().color(TEXT_LEAD));
+                            ui.label(RichText::new(text).color(TEXT_DIM));
+                        });
+                    });
+                    ui.add_space(2.0);
                 }
-            }
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.label(RichText::new("Sources and terms").strong());
-            for (subject, attr) in listed() {
-                ui.add_space(5.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new(attr.display_name).color(TEXT_LEAD));
-                    ui.label(RichText::new(leg(subject)).color(TEXT_DIM).small());
-                    if let Some(url) = attr.homepage_url {
-                        ui.hyperlink_to(RichText::new("terms ↗").small(), url);
-                    }
-                });
-                ui.label(RichText::new(attr.licence_label).color(TEXT_DIM).small());
-            }
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.label(RichText::new("Bundled data").strong());
-            for (name, what, url) in BUNDLED {
-                ui.add_space(5.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new(*name).color(TEXT_LEAD));
-                    ui.hyperlink_to(RichText::new("site ↗").small(), *url);
-                });
-                ui.label(RichText::new(*what).color(TEXT_DIM).small());
                 ui.label(
-                    RichText::new("Public domain; no attribution required, given anyway.")
-                        .color(TEXT_DIM)
-                        .small(),
+                    RichText::new("The full policy is docs/SAFETY_AND_PRIVACY.md.")
+                        .small()
+                        .color(TEXT_DIM),
                 );
-            }
+            });
 
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
+            section(ui, "Where the data comes from");
             ui.label(
                 RichText::new(
-                    "What the data can and cannot support is in the \"How to read \
-                     this map\" window. The privacy and source-terms policy is in \
-                     docs/SAFETY_AND_PRIVACY.md; per-source configuration is on the \
-                     Settings screen.",
+                    "This app shows data owned by other people. Where their terms \
+                     require a citation it is printed exactly as required: please \
+                     copy it as-is when quoting.",
                 )
-                .color(TEXT_DIM)
-                .small(),
+                .color(TEXT_DIM),
+            );
+            ui.add_space(4.0);
+            for (subject, attr) in listed() {
+                source_card(app, ui, subject, &attr);
+                ui.add_space(4.0);
+            }
+
+            section(ui, "Built in");
+            for (name, what, url) in BUNDLED {
+                crate::settings_screen::card(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(*name).strong().color(TEXT_LEAD));
+                        ui.hyperlink_to(RichText::new("site ↗").small(), *url);
+                    });
+                    ui.label(RichText::new(*what).color(TEXT_DIM).small());
+                    ui.label(
+                        RichText::new("Public domain; no attribution required, given anyway.")
+                            .color(TEXT_DIM)
+                            .small(),
+                    );
+                });
+            }
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(
+                    "New here? Press ? for a short guide to reading the map. Feeds \
+                     and keys are on the Settings page.",
+                )
+                .color(TEXT_DIM),
             );
         });
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(title).size(16.0).strong().color(TEXT_LEAD));
+    ui.add_space(4.0);
+}
+
+/// One upstream: name, which leg it is, licence, terms, and its mandated
+/// citation (verbatim) when there is one.
+fn source_card(app: &App, ui: &mut Ui, subject: AttributionSubject, attr: &SourceAttribution) {
+    crate::settings_screen::card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new(attr.display_name).strong().color(TEXT_LEAD));
+            ui.label(RichText::new(leg(subject)).color(TEXT_DIM).small());
+            if let Some(url) = attr.homepage_url {
+                ui.hyperlink_to(RichText::new("terms ↗").small(), url);
+            }
+        });
+        ui.label(RichText::new(attr.licence_label).color(TEXT_DIM).small());
+        // Borrows for every row but one whose template has a date slot to
+        // fill; one small string while this page is open is the whole cost.
+        if let Some(text) = attr.citation(accessed_on(app, subject)) {
+            ui.add_space(3.0);
+            ui.label(RichText::new("Required citation").small().color(TEXT_DIM));
+            // Monospace so it reads as a quoted citation rather than as our
+            // own prose, and is obviously the thing to copy.
+            ui.label(
+                RichText::new(text.as_ref())
+                    .monospace()
+                    .size(12.0)
+                    .color(TEXT_LEAD),
+            );
+            if text.contains(ACCESS_DATE_SLOT) {
+                // Nothing has been fetched from this source in this install,
+                // so there is no access date to assert. Say who has to fill it
+                // rather than inventing one.
+                ui.label(
+                    RichText::new(
+                        "No successful fetch here yet: put in the date you accessed \
+                         the data before quoting this.",
+                    )
+                    .color(TEXT_DIM)
+                    .small(),
+                );
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -255,6 +314,22 @@ mod tests {
                     "{subject:?} needs an access date but has no scheduled fetch to date it from"
                 );
             }
+        }
+    }
+
+    /// The privacy summary must keep naming the one path that sends stored
+    /// data out, and the aggregate-only chatter boundary.
+    #[test]
+    fn privacy_summary_keeps_its_facts() {
+        let all: String = PRIVACY.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        for fact in [
+            "Daily Events",
+            "Google Gemini",
+            "only when you ask",
+            "never full article",
+            "No post",
+        ] {
+            assert!(all.contains(fact), "privacy summary lost: {fact}");
         }
     }
 

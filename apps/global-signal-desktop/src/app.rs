@@ -520,6 +520,16 @@ pub struct App {
     tiles_last_requested: Vec<TileId>,
     /// Settings → Set up keys: unsaved drafts and the last save outcome.
     pub keys: crate::credentials::KeyEditor,
+    /// Scripted input and self-screenshots for UI verification; inert unless
+    /// `LES_UI_SNAPSHOT_DIR` is set (src/ui_snapshot.rs).
+    snapshotter: crate::ui_snapshot::Snapshotter,
+    /// The anchored popover for the selected region is showing. Cleared by
+    /// Esc, its close button, or a click on another layer.
+    pub region_popover: bool,
+    /// Timeline strip folded down to its control bar.
+    pub timeline_collapsed: bool,
+    /// The typed custom-range row under the timeline controls is showing.
+    pub custom_range_open: bool,
 }
 
 /// Where the desktop keeps its databases and logs: `LES_DATA_DIR`, else the
@@ -535,7 +545,7 @@ pub fn data_dir() -> std::path::PathBuf {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> anyhow::Result<Self> {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        crate::style::apply_theme(&cc.egui_ctx);
 
         let style = MapStyle::default();
         let basemap = BasemapLayer::from_geojson_str(NE_COUNTRIES, &style)
@@ -697,6 +707,10 @@ impl App {
             tiles_handle,
             tiles_last_requested: Vec::new(),
             keys: crate::credentials::KeyEditor::default(),
+            snapshotter: crate::ui_snapshot::Snapshotter::from_env(),
+            region_popover: false,
+            timeline_collapsed: false,
+            custom_range_open: false,
         };
 
         // Replay the saved off-switches before going online, so a disabled
@@ -1699,7 +1713,55 @@ impl App {
         }
     }
 
+    /// Space plays/pauses the timeline, arrows step the window one bucket,
+    /// Esc closes the popover first and the selection second.
+    fn map_keyboard(&mut self, ctx: &egui::Context) {
+        let (space, left, right, esc) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Space),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if space && self.extent.is_some() {
+            self.timeline.playing = !self.timeline.playing;
+            self.timeline.accum = 0.0;
+            if self.timeline.playing {
+                self.timeline.auto_follow = false;
+            }
+        }
+        if left || right {
+            let total = self.timeline_total_buckets();
+            let len = self.timeline.len.buckets(total);
+            let max_start = (total - len).max(0);
+            let step = if right { 1 } else { -1 };
+            let next = (self.timeline.start_bucket + step).clamp(0, max_start);
+            if next != self.timeline.start_bucket {
+                self.timeline.start_bucket = next;
+                self.timeline.auto_follow = false;
+                self.mark_dirty();
+            }
+        }
+        if esc {
+            if self.pinned_marker.is_some() {
+                self.pinned_marker = None;
+            } else if self.region_popover {
+                self.region_popover = false;
+            } else if self.selected_cell.is_some() {
+                self.clear_selection();
+            }
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected_cell = None;
+        self.detail = None;
+        self.region_popover = false;
+    }
+
     pub fn select_cell(&mut self, cell: u64, lonlat: Option<(f64, f64)>) {
+        self.region_popover = true;
         self.selected_cell = Some(cell);
         self.detail = None;
         self.region_history.clear();
@@ -1717,6 +1779,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.snapshotter.inject(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_async();
@@ -1729,6 +1795,9 @@ impl eframe::App for App {
         {
             self.show_how_to_read = !self.show_how_to_read;
         }
+        if self.page == Page::Map && !ctx.egui_wants_keyboard_input() {
+            self.map_keyboard(&ctx);
+        }
 
         // Panel order matters in egui 0.35: sides first, central last.
         self.sidebar(ui);
@@ -1738,8 +1807,10 @@ impl eframe::App for App {
             // over whatever replaces it.
             Page::Map => {
                 self.media_player.hide();
-                self.map_filters_panel(ui);
+                // Timeline before the side rails, so it spans the full width
+                // under them instead of leaving dead rail-coloured columns.
                 self.timeline_panel(ui);
+                self.map_filters_panel(ui);
                 self.inspector_panel(ui);
                 self.central_map(ui);
             }
@@ -1763,6 +1834,10 @@ impl eframe::App for App {
         }
         self.log_window(&ctx);
         self.how_to_read_window(&ctx);
+        // The guide's last page offers "Open Settings".
+        if crate::how_to_read::take_open_settings_request(&ctx) {
+            self.set_page(Page::Settings);
+        }
 
         // Zoom crossed a rollup threshold → re-aggregate the cached buckets
         // at the new display resolution (no storage round-trip).
@@ -1782,6 +1857,7 @@ impl eframe::App for App {
         }
         self.request_tiles(&ctx);
         self.persist_settings(&ctx);
+        self.snapshotter.tick(&ctx);
     }
 }
 

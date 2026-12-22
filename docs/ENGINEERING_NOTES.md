@@ -79,7 +79,16 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
   crates and only the no-default-features matrix exposed it, as "no
   `UNLOCATED_H3_CELL` in the root". Recovery: `cargo clean -p` for every
   workspace member (third-party deps can stay). Give each worktree its own
-  target dir; sccache still shares compiled dependencies between them.
+  target dir; sccache still shares compiled dependencies between them. The
+  one exception is the build queue (`scripts/build-queue.ps1`): it shares one
+  target dir on purpose and runs exactly that `cargo clean -p` whenever the
+  next job comes from a different worktree.
+- **Parallel builds on this laptop slow each other instead of finishing
+  sooner.** Four agent sessions compiling in their own worktrees at once
+  pushed commit memory to 34/48 GB, pinned the CPU at 100 % and made the
+  screen blink. The firmware holds the CPU near 1.2 GHz under full load, so
+  extra concurrent rustc processes add memory and heat, not throughput.
+  Hence one serial, BelowNormal builder (`scripts/build-submit.ps1`).
 
 - **`owned_ttf_parser` 0.25.3 breaks `ab_glyph` 0.2.32.** It made
   `PreParsedSubtables::face` private, so `ab_glyph` (under egui's fonts)

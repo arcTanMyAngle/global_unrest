@@ -101,6 +101,28 @@ synthetic data.
 | Services API | Available | Dockerized worker/API snapshots with conditional GET, pagination, OpenAPI, metrics, and health staleness reporting. |
 | On-scene publishing | Planned | Consent-based field channels with publisher safety controls and explicit evidence states. |
 
+### Using the map
+
+- **Hover** anything on the map: a marker gets a ring and a one-line summary;
+  empty map shows the place name and outlines the region a click would pick.
+- **Click a marker** to open a popover saying what kind of signal it is (event,
+  media attention, alert, or chatter), when, who reported it, and which outlets
+  carried it. **Click a region** for a popover with one line per signal
+  family — never a combined total — and the full breakdown in the right panel.
+  Esc closes a popover, then clears the selection.
+- **The left rail** keeps the everyday switches up front: layers, what the
+  heatmap measures (with its colour scale), and marker kinds. Each marker kind
+  shows its colour, so the switches double as the legend. Grid, labels,
+  themes, confidence, retention and export sit under **More options**.
+- **The timeline** is one control bar: play (Space), window length, Live / Back
+  to now, the window itself, history reach, an optional typed custom range,
+  and a fold button. Hover a bar for its counts per lane; click to move the
+  window there, drag to slide it, double-click to return to now; ← and → step
+  it one six-hour bucket.
+- **The right panel** shows the selected place first, then top movers, then
+  the feeds — one row per source; click a row for its fetch times and
+  attribution — and the full legend, folded.
+
 ### Source cadence and limits
 
 | Source | Normal cadence | Important limit |
@@ -120,13 +142,15 @@ independently confirmed.
 
 ### Settings and About
 
-The sidebar's **Settings** page shows the per-source state of this build.
-Each source shows whether it was compiled in, whether its credentials are
-configured, whether you have it switched on, its cadence, its last successful
-fetch, its last attempt, its next poll, and the worker's own summary of the
-last cycle. When a source is dark, the screen names the single next thing that
-would have to change — a missing Cargo feature, a missing environment
-variable, or the switch itself — rather than reporting a bare failure.
+The sidebar's **Settings** page is a checklist of the feeds. Each row says in
+plain words what the feed adds and carries one status: **Live**, **Starting**,
+**Needs a key**, **Needs sign-in**, **Off**, **Paused**, **Having trouble**, or
+**Not in this build**. A row that needs a key has an **Add key** button that
+unfolds **Set up keys** at the top of the page. The timings (how often it
+checks, last success, last attempt, next check) and the worker's own report
+of the last cycle sit under each row's **details**. Daily Events and the
+Media page's lookups are listed separately as "Only when you ask", because
+they never run on their own.
 
 Switching a source off stops it fetching, persists across restarts, and is
 independent of the global live-updates pause. It deletes nothing already
@@ -142,18 +166,25 @@ keeps a routine update cheap. Raising retention costs disk, not
 responsiveness — an update's cost tracks how much data arrived and the
 28-day baseline window, not how far back the store goes.
 
-The **About** page shows the licence, the version, and every upstream's
-terms, with mandated citation strings rendered verbatim.
+The **About** page opens with a short "What stays on your computer" summary
+(the full policy is [docs/SAFETY_AND_PRIVACY.md](docs/SAFETY_AND_PRIVACY.md)),
+then one card per upstream with its licence, terms link, and any mandated
+citation rendered verbatim.
+
+On first launch a three-page **How to read this map** guide opens over the
+live map: what the four kinds of signal are and how to move around, the
+visual key, and what the map cannot tell you, ending with a shortcut to
+Settings. Skip it, press Esc, or close it; press **?** to bring it back.
 
 ## Optional credentials, Daily Events, and media research
 
 The easiest way to add keys is inside the app: open **Settings → Set up keys**,
-paste the login or key for a feed, and press Save. Keys are saved to
+paste the key into that feed's box, and press its Save button (or Enter). Keys are saved to
 `credentials.env` in the app's own data folder (never the project folder),
 the screen only ever shows whether each key is set, and changes apply the next
 time the app starts. Keys in the environment or a `.env` file still win over
 keys saved there. Telegram is the exception: it needs the one-time sign-in
-below.
+below, and its card in Set up keys has a Copy button for the command.
 
 The desktop does not use ACLED. ACLED remains available to the service
 worker only (its `acled-live` feature; see
@@ -198,9 +229,22 @@ takes the biggest stories first, keeps each named ongoing story (a war, a
 crisis) together in one passage, and closes on what was quiet.
 
 To create a Daily Events digest, set GEMINI_API_KEY in .env or the process
-environment, open **daily events**, choose a UTC day with stored data, and
-click **generate digest**. Nothing is generated automatically. A digest is
-cached locally per day and can be regenerated explicitly.
+environment, open **Daily Events**, choose a UTC day with stored data, and
+click **Write this day's edition**. Nothing is generated automatically. A
+digest is cached locally per day and can be regenerated explicitly.
+
+The page opens on the newest day that already has an edition (or the newest
+day, if none does) — a local cache read, never a request. Each day row shows
+its date, Today/Yesterday, the media-attention and event counts as two
+separate figures, and a green dot once an edition is written; a **Written**
+filter lists only those, which is the useful view without a key. **← Older**
+/ **Newer →** and the arrow keys step between days. While Gemini writes, the
+page shows a running clock (it gives up after three minutes) and the
+two-section outline of the edition; a failure is said in a plain sentence
+with **Try again** and the raw error folded under **details**. Without a key
+the page says so and offers **Open Settings**; written days stay readable.
+Generated text carries an **AI-GENERATED** stamp and the model name above the
+prose.
 
 The page always keeps **media attention** and **event data** in separate
 sections with their record counts, model, and generation time. The attention
@@ -212,9 +256,11 @@ requested digest. Read the exact boundary in
 [Safety and privacy](docs/SAFETY_AND_PRIVACY.md#third-party-processing-google-gemini-api).
 
 The **media** page is a separate, user-directed research action. Pick a place,
-an optional topic, and a bounded time window; only then does the app search
-GDELT and, when a Telegram session is configured, the Telegram allowlist for
-video.
+an optional topic, and a bounded time window (24 h, 3 days, 7 days or 30
+days); only then does the app search GDELT and, when a Telegram session is
+configured, the Telegram allowlist for video. Clicking one of the **busy on
+the map** place chips names that place and searches it in one click — still a
+single explicit, place-scoped request.
 Nothing is fetched on a timer or written to the database. The providers are
 searched in parallel and results appear as each one answers, with a notice for
 any that is slow and a per-provider timeout rather than one long wait. News
@@ -223,7 +269,11 @@ longer searches Bluesky: Bluesky closed keyless post search, so that leg could
 only ever fail. Bluesky aggregate chatter on the map is unaffected.) One-click topic
 chips (war, crime, protest, flood, earthquake, wildfire, and storm) narrow the
 search, and a labelled link opens a YouTube search for the same place and topic
-in the browser. On Windows, supported
+in the browser. Each provider gets its own progress row while a search runs,
+with a running clock; results are cards (title, outlet, age; public posts
+tagged **UNVERIFIED**) with right-click **Copy link**. A search that finds
+nothing offers a one-click wider window. In the player, **← Prev** /
+**Next →** and the arrow keys step through the list. On Windows, supported
 provider embeds can play inside the app; every result retains a browser
 fallback.
 
@@ -351,7 +401,7 @@ images.
 | [docs/SCORING.md](docs/SCORING.md) | Transparent scoring and baseline design. |
 | [docs/VISUALIZATION.md](docs/VISUALIZATION.md) | Shipped V1-V3 visualization decisions and guardrails. |
 | [docs/SAFETY_AND_PRIVACY.md](docs/SAFETY_AND_PRIVACY.md) | Hard safety rules, licensing, bias, retention, and Daily Events/media boundaries. |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestone record, open operational items, and the v1.0.0 finish line. |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestone record, open operational items, and optional post-1.0 work. |
 | [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) | Build/linking traps, source behavior that looks like a bug, and verification discipline. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow and verification requirements. |
 | [CHANGELOG.md](CHANGELOG.md) | Milestone-tied release history. |
@@ -369,8 +419,8 @@ shipped: UCDP GED, Wikipedia current events, city crime counts, and the
 Telegram catalog, with ACLED moved to worker/API-only. Voluntary on-scene
 publishing, formerly M9, is deferred as M12.
 
-Next: the v1.0.0 release. The remaining work is the "Finish line" plan in
-[docs/ROADMAP.md](docs/ROADMAP.md).
+v1.0.0 is released. Open operational items and optional post-1.0 work are
+in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Safety, data, and attribution
 

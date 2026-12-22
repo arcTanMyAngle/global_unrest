@@ -7,9 +7,9 @@ topology, and docs/SAFETY_AND_PRIVACY.md before changing a data boundary.
 ## Current state
 
 M1-M9, visualization V1-V3, and basemap Phases 1-2 are shipped; of M9.1, A4
-(coverage ledger) is done and A3 is open; M10 is partly shipped. The project
-is heading to a final v1.0.0 release (docs/ROADMAP.md "Finish line"). The
-desktop is live-data-only and
+(coverage ledger) is done and A3 is open; M10 is partly shipped. v1.0.0 is
+released; open operational items and optional post-1.0 work are in
+docs/ROADMAP.md. The desktop is live-data-only and
 uses GDELT, UCDP GED, Wikipedia Portal:Current events, city crime counts,
 NOAA/NWS, IODA, Bluesky aggregate chatter, Telegram aggregate chatter, an
 opt-in Daily Events rundown, and an on-demand Media page. ACLED is
@@ -76,6 +76,10 @@ cargo deny check
 `scripts/gates.ps1` runs this list (`-Matrix` adds the no-default-features
 union below) and prints a compact PASS/FAIL table; agents should use it and
 read `target/gates/<step>.log` only for a failed step.
+
+Parallel agent sessions never run cargo directly; they submit jobs with
+`scripts/build-submit.ps1` (one serial builder, shared target dir, low
+priority). See docs/DEVELOPMENT.md "Build queue".
 
 Feature-wiring changes also need no-default-features coverage:
 

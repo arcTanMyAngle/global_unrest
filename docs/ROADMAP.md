@@ -1,13 +1,14 @@
 # Roadmap
 
-This is the plan to finish the project and the milestone record. Use the
-README and [DEVELOPMENT.md](DEVELOPMENT.md) for current behavior and commands,
-[CHANGELOG.md](../CHANGELOG.md) and `git log` for what changed when, and
-[ENGINEERING_NOTES.md](ENGINEERING_NOTES.md) for build and source landmines.
+This is the milestone record, the open operational items, and the optional
+work after 1.0. Use the README and [DEVELOPMENT.md](DEVELOPMENT.md) for current
+behavior and commands, [CHANGELOG.md](../CHANGELOG.md) and `git log` for what
+changed when, and [ENGINEERING_NOTES.md](ENGINEERING_NOTES.md) for build and
+source landmines.
 
 **Versioning.** Releases were milestone-tied (`0.<milestone>.0`). The finish
-line below is released as **v1.0.0**, the first tag ever pushed; work after it
-is optional and versioned normally.
+line was released as **v1.0.0**, the first tag ever pushed. Work after it is
+optional and versioned normally.
 
 ## Shipped
 
@@ -20,6 +21,9 @@ is optional and versioned normally.
 | M8 | Source attribution, Settings/About, CI benches, ingest-tick profiling (quiet tick 397 ms → 8 ms), chatter segmentation for unsegmented scripts, basemap Phases 1–2 ([BASEMAP.md](BASEMAP.md)). |
 | M9, M9.1 A4 | The signal-family contract (below) and the GDELT coverage ledger with a bounded GKG backfill. |
 | UI polish | In-app key setup, plain-language map controls, Natural Earth label anchors, left sidebar, visible Media failures, on-map source popup. |
+| v1.0.0 | Released 2026-12-20 (tag dated 2026-12-19). |
+| UI rework (post-1.0, Unreleased) | Clickable map popovers, one-bar timeline, compact inspector, three-page first-run guide, Settings checklist, simpler Media and Daily Events pages. |
+| Build queue (post-1.0) | One serial, low-priority builder for parallel agent sessions ([DEVELOPMENT.md](DEVELOPMENT.md#build-queue)). |
 
 ### M9: Truth — the signal contract
 
@@ -30,82 +34,40 @@ any of them. GDELT uses GKG 2.1, not GEO 2.0, which is a dead endpoint
 ([ADR-0002](adr/0002-gdelt-gkg-over-geo.md)). No window-level DOC/GKG
 pseudo-join ships; there is no shared record key.
 
-## Finish line (v1.0.0)
+## Released: v1.0.0
 
-Ordered; each phase ends at a green, committable checkpoint. Model routing
-follows [.claude/MODEL_ROUTING.md](../.claude/MODEL_ROUTING.md). Every
-code-changing step ends with `scripts/gates.ps1 -Matrix` exiting 0.
+v1.0.0 was tagged on 2026-12-19 and released on 2026-12-20. The `release.yml`
+run passed all three stages: validate-tag, desktop-binaries, and
+ghcr-images. The working tree was landed and pushed, the CI matrix legs were
+fixed, and the Dependabot backlog of that time (#8, #9, #14, #17, #19) was
+cleared. Correctness items F1–F5 shipped in the release; see
+[CHANGELOG.md](../CHANGELOG.md).
 
-Helper scripts (all `powershell -ExecutionPolicy Bypass -File scripts/<name>.ps1`):
-`status` one-screen state · `gates` quality gates with a compact table ·
-`cleanup` merged worktrees/branches (`-Remote` for dead Dependabot branches) ·
-`setup-signing` SSH commit signing · `release` version bump, CHANGELOG close,
-signed commit and tag (never pushes).
+Since 1.0, the UI rework (clickable map, timeline, inspector, first-run
+guide, Settings checklist, Media and Daily Events pages) and the build queue
+for parallel agent sessions have landed on `main` under Unreleased.
 
-### Phase 0 — land the working tree (you)
+## Open operational items
 
-The M10 work is uncommitted (about 50 modified files plus new crates). As of
-2026-12-15, all 14 gate steps pass after `cargo fmt` and a `serde_json`
-1.0.157 bump (RUSTSEC-2026-0649/0650/0659) and lockfile bumps for two crates yanked upstream.
-
-1. Optional: `setup-signing -Register` for SSH commit signing. The `main`
-   ruleset (checked 2026-12-19) blocks deletion and force-pushes and runs a
-   code-quality check; it does not require signed commits. Pushing uses HTTPS
-   through `gh`.
-2. Commit the tree (signed). Then push `main`.
-3. Watch the first CI run. The last three `main` runs failed on cargo-deny
-   (now fixed) and ten feature-matrix legs whose logs had expired. If a leg
-   still fails, fix it before going further (**Opus**: feature wiring).
-
-### Phase 1 — repository hygiene (Sonnet, ~30 min)
-
-- `cleanup -Remote`: deletes three Dependabot branches whose PRs are closed.
-- Open Dependabot PRs: **done** (2026-12-20). #14, #17, and #19 landed or
-  closed; #8 and #9 conflicted with each other on `release.yml`, so their
-  SHA-pinned bumps (checkout v7, artifact v7/v8, attest v4, docker v4/v6/v7,
-  action-gh-release v3) were applied on `main` directly, and the Actions
-  groups merged into one monthly PR so it cannot recur.
-- Done when `status` shows no open PRs, or only PRs you parked on purpose.
-
-### Phase 2 — last correctness items (Opus)
-
-- **F1 — done.** Media's dead Bluesky leg was removed; the page searches GDELT and, when configured, Telegram.
-- **F2 — done.** An unrecognised DOC `sourcecountry` now keeps the article at `LocationPrecision::Unlocated` (no point, no region) instead of discarding it.
-- **F3 — done.** The GDELT Events/GKG "404 Not Found" cycles (22 of 29 in one live run) are fixed: dumps come from `storage.googleapis.com`, past the edge's cached 404s, with a bounded step-back (ENGINEERING_NOTES).
-- **F4 — done.** Wikipedia items are placed by a scored, tie-refusing country resolver instead of first-country-named.
-- **F5 — done.** DOC yield and diagnosability: the connect timeout (which
-  includes TLS) is 20 s, past DOC's measured 9-10 s handshake, and the status
-  line keeps the error's cause chain. A shared in-app limiter was ruled out:
-  there is one DOC call per cycle, and DOC sheds load server-side. GDELT's
-  "54 of ~500 rows" is correct: only CAMEO root 14-20 rows with a geocode
-  are kept (502 rows, 56 CAMEO, 54 geocoded in the measured dump).
-- **Open (post-1.0 is fine):** the dump stamped `T` is uploaded about 12
+- **Dependabot PRs #20–#23** (opened 2026-12-20). #20 egui-stack, #21 flate2,
+  and #22 github-actions pass CI. #23, the 21-crate cargo group, fails CI and
+  needs a look before it merges (**Opus** if it is feature wiring or linking;
+  read ENGINEERING_NOTES first).
+- **GDELT dump stamp offset.** The dump stamped `T` is uploaded about 12
   minutes *before* `T`, so the coverage ledger's `[T, T+15m)` window may
-  really describe `[T-15m, T)`. It does not change record counts, but the GKG
+  really describe `[T-15m, T)`. Record counts are unaffected, but the GKG
   backfill reads the ledger. Check `DATEADDED` against upload time before
   shifting it.
-
-### Phase 3 — live confirmation runs (Sonnet, wall-clock only)
-
-Run the desktop with `RUST_LOG=info` and check the logs. Mock suites cover
-wire shapes, not real replies.
-
-- Wikipedia current events on a busy news day: country resolution rate. An
-  offline 41-day replay (560 items) places 541 (96.6%); the rest are
-  deliberate ties, unmappable places, or no country named. Confirm live.
-- Cadences: **covered** by fake-clock tests in the desktop `ingest.rs`
-  (crime at start and every 12 h, backoff, no starvation), so no 12-hour
-  run is needed. A short live smoke suffices: every source but Bluesky polls
-  at start, and GDELT Events/GKG cycles log no 404.
-- UCDP end to end: **blocked until you request a token** (email to the
-  maintainer). Ship without it if needed; the source stays off without
-  `UCDP_ACCESS_TOKEN`.
-
-### Phase 4 — release (you)
-
-`release -Version 1.0.0 -Title "..."`, then push `main` and the tag. Done
-when `release.yml` passes all three stages (validate-tag, desktop-binaries,
-ghcr-images) and a GitHub release exists.
+- **Live confirmations** (Sonnet, wall-clock only). Run the desktop with
+  `RUST_LOG=info` and check the logs, because mock suites cover wire shapes,
+  not real replies.
+  - Wikipedia current events on a busy news day: check the country
+    resolution rate. An offline 41-day replay (560 items) placed 541 (96.6%).
+  - A short smoke: every source but Bluesky polls at start, and GDELT
+    Events/GKG cycles log no 404. Fake-clock tests in the desktop
+    `ingest.rs` already cover the cadences.
+  - UCDP end to end stays **blocked until you request a token** (email the
+    maintainer). Without `UCDP_ACCESS_TOKEN` the source stays off.
 
 ## After 1.0 (optional)
 

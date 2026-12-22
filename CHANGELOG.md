@@ -8,6 +8,37 @@ project with no published crate API to stabilize against.
 
 ## [Unreleased]
 
+### Changed
+
+- **Map you can click.** Markers and regions respond to hover (ring, hand
+  cursor, place name). A click opens a popover labelled by signal family; a
+  region lists each family on its own line, never a combined total. Esc
+  closes, then deselects.
+- **Timeline.** One control bar; the strip trims empty history, labels days,
+  shows per-lane counts on hover, and supports click, drag, double-click
+  (back to now), ← / → and Space.
+- **Inspector.** The selected place comes first, top movers are compact
+  clickable rows, feeds are one expandable row each, and the legend folds
+  away; the filter rail's kind switches double as the legend.
+- **Friendlier first run.** "How to read this map" is a short three-page
+  guide you can skip, using the map's own colours as its key.
+- **Settings as a checklist.** Each feed shows a plain description and one
+  status (Live, Needs a key, Off, Paused, Having trouble…), with Add key
+  where needed. Set up keys has a card per key and a copyable Telegram
+  sign-in command. About opens with "What stays on your computer".
+- **Media page.** Numbered Place / Topic / Time steps, one-click busy-place
+  chips, per-source progress, clickable result cards with an UNVERIFIED tag
+  on public posts, and Prev/Next in the player.
+- **Daily Events page.** Opens on the newest day, steps with Older/Newer or
+  arrow keys, keeps the two counts separate, stamps editions AI-GENERATED,
+  and shows an honest 3-minute generation clock.
+
+### Fixed
+
+- Arrows and other symbols no longer render as □.
+- Media searches for places with short words in their names (for example
+  "United States of America", "Port-au-Prince") no longer fail at GDELT.
+
 ## [1.0.0] — 2026-12-19 — Finished: live-data desktop, services, and sources
 
 ### Added
