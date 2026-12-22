@@ -28,6 +28,7 @@ use crate::video::VideoPlayer;
 mod filters;
 mod layers;
 mod poll;
+mod stale_window;
 mod state;
 
 pub use state::{
@@ -472,13 +473,28 @@ impl App {
     /// on. Called at startup, after every extent refresh while still
     /// auto-following, on a window-length change while still auto-following,
     /// and by the explicit "now" control. No-op with no extent yet.
+    ///
+    /// When nothing stored is recent enough to fall inside that window (a
+    /// stale cache at launch), the window ends at the newest data instead
+    /// and the map says so (`stale_window`), rather than opening empty.
     pub fn sync_window_to_now(&mut self) {
+        self.map.stale_notice = None;
         let Some(extent) = self.timeline_extent() else {
             return;
         };
         let len = self.timeline.len.buckets(self.timeline_total_buckets());
-        self.timeline.start_bucket =
-            now_anchored_start_bucket(extent, len, chrono::Utc::now().timestamp());
+        let now = chrono::Utc::now().timestamp();
+        let anchor = stale_window::stale_anchor_end(&self.histogram_raw, self.extent, now, len);
+        let start = stale_window::follow_start_bucket(extent, len, now, anchor);
+        // The histogram-arrival re-sync has no caller that re-queries, so a
+        // moved window marks itself dirty.
+        if start != self.timeline.start_bucket {
+            self.timeline.start_bucket = start;
+            self.dirty = true;
+        }
+        if let Some(end) = anchor {
+            self.map.stale_notice = Some(stale_window::notice(self.current_window(), end));
+        }
     }
 
     /// Apply the timeline panel's typed start/end inputs as the window.

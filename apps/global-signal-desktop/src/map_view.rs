@@ -126,6 +126,9 @@ pub struct MapView {
     /// one-shot ripple that confirms a click landed.
     last_selected: Option<u64>,
     selected_at: f64,
+    /// Set by the app while an auto-following window sits on old data
+    /// because nothing newer is stored; drawn as a plain label over the map.
+    pub stale_notice: Option<String>,
 }
 
 /// Marker hit radius in points: a 24 pt target (WCAG 2.2 minimum) even
@@ -189,6 +192,7 @@ impl MapView {
             labels: Vec::new(),
             last_rect: Rect::NOTHING,
             last_selected: None,
+            stale_notice: None,
             selected_at: f64::NEG_INFINITY,
         }
     }
@@ -429,6 +433,21 @@ impl MapView {
                 cell,
                 Stroke::new(2.0, Color32::from_rgb(240, 240, 250)),
             );
+        }
+
+        // Stale-data notice: centred under the map's top-left controls
+        // ("World view"), wrapped to the map so a narrow window keeps it whole.
+        if let Some(text) = &self.stale_notice {
+            let galley = painter.layout(
+                text.clone(),
+                FontId::proportional(13.0),
+                Color32::from_rgb(244, 226, 170),
+                (rect.width() - 48.0).max(120.0),
+            );
+            let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.top() + 48.0);
+            let bg = Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(10.0, 5.0));
+            painter.rect_filled(bg, 6.0, Color32::from_black_alpha(200));
+            painter.galley(pos, galley, Color32::WHITE);
         }
 
         // One-shot ripple when the selection changes: it confirms the click
