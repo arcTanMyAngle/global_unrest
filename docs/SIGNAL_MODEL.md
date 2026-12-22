@@ -132,7 +132,9 @@ one from character offsets is ambiguous. See
 pass a civic-attention theme gate enter, one record per article per H3 cell
 (docs/DATA_MODEL.md), and GKG rows enter as `MediaAttention` with
 `MentionedPlace` and render spatially, while the DOC `PublisherOrigin`
-exclusion stays in force — DOC still resolves only the publisher.
+exclusion stays in force — DOC still resolves only the publisher, and since
+2026-12-22 the desktop builds the DOC leg only with the opt-in
+`gdelt-doc-live` feature.
 
 GDELT Events stays in `RecordedEvent` and feeds `unrest_score`, but only its
 protest and violence roots (CAMEO 14, 18–20) that are an article's root event;

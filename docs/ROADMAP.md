@@ -16,7 +16,7 @@ optional and versioned normally.
 |---|---|
 | M0–M7 | Scaffold, offline fixture pipeline, transparent scoring, live GDELT, worker/API/Compose services, ACLED + NOAA, CI/release/cargo-deny, API hardening. |
 | V1–V3 | Timeline and anomaly reading, analytical views, layer identity, orientation, reading guidance. |
-| Sources | IODA, Bluesky and Telegram aggregate chatter, UCDP GED, Wikipedia Portal:Current events, city crime counts (SF, Seattle, Austin, Dallas). ACLED is worker/API-only. |
+| Sources | IODA, Telegram aggregate chatter (Bluesky opt-in), UCDP GED, Wikipedia Portal:Current events, city crime counts (SF, Seattle, Austin, Dallas). ACLED is worker/API-only. |
 | Daily Events, Media | Opt-in Gemini day digests; transient, user-directed public-video lookup with a Windows published-embed player. |
 | M8 | Source attribution, Settings/About, CI benches, ingest-tick profiling (quiet tick 397 ms → 8 ms), chatter segmentation for unsegmented scripts, basemap Phases 1–2 ([BASEMAP.md](BASEMAP.md)). |
 | M9, M9.1 A4 | The signal-family contract (below) and the GDELT coverage ledger with a bounded GKG backfill. |

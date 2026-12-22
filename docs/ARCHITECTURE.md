@@ -214,7 +214,7 @@ contract and the ACLED public-serving guard.
 | crates/core-types | Domain types, source traits, event identifiers, precision, RegionBucket, and safe video/embed classification. No I/O. |
 | crates/geo-utils | Equirectangular viewport math, H3 assignment, antimeridian handling, country lookup, and bundled city/country indexes. |
 | crates/source-fixtures | Deterministic test fixtures and generator. It is never linked into the production desktop path. |
-| crates/source-gdelt | GDELT DOC attention and Events dump client, normalization, cadence, rate limiting, and backoff. |
+| crates/source-gdelt | GDELT Events and GKG dump clients, the GKG civic-theme gate, the opt-in DOC attention client, normalization, cadence, rate limiting, and backoff. |
 | crates/source-acled | Authorized ACLED OAuth adapter; never stores ACLED notes. |
 | crates/source-ucdp | Token-gated UCDP GED adapter; openly licensed for research reuse with attribution. |
 | crates/source-wikipedia | Keyless Portal:Current events adapter: parses each day's wikitext into items, resolves each to one country with a deterministic scored resolver (topics, locative phrases, nationality words, bundled cities as country evidence; a tie or a place with no bundled geometry is left unplaced), emits country-precision recorded events labelled with their story. |

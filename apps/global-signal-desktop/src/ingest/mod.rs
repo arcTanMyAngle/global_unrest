@@ -37,11 +37,6 @@ use sources::{bluesky, crime, ioda, noaa, telegram, ucdp, wikipedia};
 /// before the split. scripts/live-report.ps1 matches on that prefix.
 const LOG_TARGET: &str = module_path!();
 
-/// How far back each online DOC poll looks. Overlapping successive windows
-/// guarantees no gaps at the 15-minute boundary; storage dedup absorbs the
-/// overlap.
-const DOC_LOOKBACK_MINS: i64 = 60;
-
 /// NOAA active alerts are a *now* snapshot of a feed that changes on the
 /// minutes scale; poll politely every 10 minutes.
 const NOAA_POLL_SECS: u64 = 10 * 60;

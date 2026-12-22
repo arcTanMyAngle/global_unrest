@@ -21,6 +21,10 @@ project with no published crate API to stabilize against.
   posture, recalled ambassadors and arrests (CAMEO 15–17) no longer appear,
   and GDELT no longer adds to the "disruption" kind. About 40% of the
   previous markers remain.
+- **GDELT DOC and Bluesky are out of the default build.** GKG replaces
+  DOC, which only knew each article's publisher country. Bluesky's
+  word-matched firehose counts were the weakest chatter signal. Both remain
+  available as `gdelt-doc-live` and `bluesky-live` build features.
 
 - **Map you can click.** Markers and regions respond to hover (ring, hand
   cursor, place name). A click opens a popover labelled by signal family; a

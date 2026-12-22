@@ -47,7 +47,7 @@ function TestCmd([string]$sel) {
     else { "cargo test $sel" }
 }
 
-$union = 'workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live'
+$union = 'workers/acled-live,ucdp-live,crime-live,global-signal-desktop/wikipedia-live,noaa-live,ioda-live,bluesky-live,telegram-live,gkg-live,global-signal-desktop/gdelt-doc-live,global-signal-desktop/gemini-live,global-signal-desktop/media-live,global-signal-desktop/video-embed,global-signal-desktop/tiles-live'
 $liveCrates = [ordered]@{
     'acled' = 'source-acled'; 'ucdp' = 'source-ucdp'; 'crime' = 'source-crime'
     'wikipedia' = 'source-wikipedia'; 'noaa' = 'source-noaa'; 'ioda' = 'source-ioda'
