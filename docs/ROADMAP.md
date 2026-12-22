@@ -79,9 +79,22 @@ independently shippable.
   those two from their last success if restart loops become common.
 - **Basemap Phase 3**: a bounded GIBS disk cache plus a Settings surface
   ([BASEMAP.md](BASEMAP.md)).
-- **Crime cities**: add Chicago and New York once their data licences are
-  confirmed. Los Angeles retired its dataset; add it only if a replacement
-  appears.
+- **Crime cities** (probed live 2026-12-22; each needs an owner's decision on
+  terms before it lands):
+  - **Chicago** (`data.cityofchicago.org`, `ijzp-q8t2`, `date` timestamp,
+    `primary_type`) fits the adapter. Its Data Terms of Use
+    (chicago.gov/city/en/narr/foia/data_disclaimer.html) allow derivative
+    apps, but require a fixed disclaimer wherever the app is downloaded and
+    an indemnity of the City by the user. It publishes about seven days
+    behind and its newest day is partial, so it needs a per-city settle
+    window of about 10 days (the shared `SETTLE_DAYS` is 3). The classifier
+    also needs `BATTERY`, `CRIMINAL DAMAGE` and `DECEPTIVE PRACTICE`.
+  - **Los Angeles** has a replacement table, the LAPD NIBRS Offenses Dataset
+    (`k7nn-b2ep`, `date_occ`, `nibr_description` or `crime_against`), one
+    row per offense, about 11 days behind. The portal publishes no licence or
+    terms page.
+  - **New York** (`5uac-w243`) updates quarterly (latest day 2026-09-30),
+    so a 30-day lookback finds nothing; it does not fit this adapter.
 - **Telegram pack contents** (resistance/militia, junta, Thai deep south,
   narco). The catalog schema already exists. Each handle needs its terms and
   live status verified before it lands.
