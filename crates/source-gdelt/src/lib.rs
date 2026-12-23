@@ -7,6 +7,9 @@
 //!   observations, geocoded to the source country ([`GdeltSource::fetch`]).
 //! - [`events`] — the 15-minute Events **CSV-zip dumps**: discrete CAMEO
 //!   events with coordinates ([`GdeltSource::fetch_events`]).
+//! - [`mentions`] — the 15-minute Mentions **CSV-zip dumps**: which outlets
+//!   reported a stored event again in a later window
+//!   ([`GdeltSource::fetch_mentions_from`]). Reporting breadth, never truth.
 //!
 //! GDELT is free to use **with attribution** (see README and the About panel).
 //! Rate-limiting/backoff and the fetch scheduler arrive with the ingest loop;
@@ -19,6 +22,7 @@ pub mod doc;
 pub mod events;
 pub mod gkg;
 pub mod gkg_themes;
+pub mod mentions;
 pub mod sched;
 
 use core_types::{
@@ -281,6 +285,28 @@ impl GdeltSource {
             .collect();
         tracing::info!(records = rows.len(), "gdelt gkg fetched");
         Ok(fetched.into_fetch(rows))
+    }
+
+    /// Fetch the newest published 15-minute Mentions dump named by an
+    /// already-read `lastupdate.txt`, and parse it into one [`mentions::Mention`]
+    /// per (event, outlet) pair: event id, outlet name and mention time only,
+    /// no URL, tone or text. Falls back to earlier windows exactly as
+    /// [`fetch_events`](Self::fetch_events) does. Storage keeps only the
+    /// mentions of events it already holds.
+    pub async fn fetch_mentions_from(
+        &self,
+        refs: &[events::DumpRef],
+    ) -> Result<Vec<mentions::Mention>, SourceError> {
+        let fetched = self
+            .fetch_latest_dump(refs, "mentions", mentions::mentions_url)
+            .await?;
+        let parsed = mentions::parse(&fetched.csv);
+        tracing::info!(
+            mentions = parsed.mentions.len(),
+            skipped = parsed.skipped,
+            "gdelt mentions fetched"
+        );
+        Ok(parsed.mentions)
     }
 
     /// Read and parse `lastupdate.txt`: the current 15-minute window's dump

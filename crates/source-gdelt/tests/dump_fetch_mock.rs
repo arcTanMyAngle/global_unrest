@@ -375,3 +375,44 @@ async fn one_lastupdate_read_serves_both_dumps() {
     );
     assert_eq!(log.len(), 3, "{log:?}");
 }
+
+#[tokio::test]
+async fn mentions_fall_back_like_events_and_keep_only_id_outlet_time() {
+    // The listed window's Mentions file is late; the one before it is there.
+    let row = |id: &str, outlet: &str| {
+        format!(
+            "{id}\t20261219034500\t20261219041500\t1\t{outlet}\thttps://x.invalid/a\t\
+             1\t-1\t1\t1\t1\t50\t900\t-2.5\t\t"
+        )
+    };
+    let csv = format!(
+        "{}\n{}\n{}\n",
+        row("1001", "WWW.Example.com"),
+        row("1001", "example.com"),
+        row("1002", "other.org"),
+    );
+    let (base, log) = serve(move |base| {
+        HashMap::from([
+            ("/gdeltv2/lastupdate.txt".into(), lastupdate(base, LISTED)),
+            (
+                format!("/gdeltv2/{PREV}.mentions.CSV.zip"),
+                (200, zipped(&csv)),
+            ),
+        ])
+    })
+    .await;
+
+    let src = source(&base);
+    let refs = src.fetch_lastupdate().await.unwrap();
+    let mentions = src.fetch_mentions_from(&refs).await.unwrap();
+    let pairs: Vec<(&str, &str)> = mentions
+        .iter()
+        .map(|m| (m.global_event_id.as_str(), m.outlet.as_str()))
+        .collect();
+    assert_eq!(pairs, vec![("1001", "example.com"), ("1002", "other.org")]);
+    assert!(mentions.iter().all(|m| m.seen_epoch_s == epoch(PREV)));
+    assert_eq!(
+        log.lock().unwrap().last().cloned(),
+        Some(format!("/gdeltv2/{PREV}.mentions.CSV.zip"))
+    );
+}

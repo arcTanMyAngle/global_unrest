@@ -20,8 +20,9 @@
 //! There is deliberately **no `NumSources` floor**. GDELT writes an event
 //! once, the first time it is seen, so `NumSources` in a fresh 15-minute dump
 //! is 1 on about 99% of rows: a floor of 3 kept 0–1 events per window in four
-//! live windows (2026-12-22). Corroboration would need the Mentions feed,
-//! counted across later windows.
+//! live windows (2026-12-22). Reporting breadth comes instead from the
+//! Mentions feed counted across later windows ([`crate::mentions`]), which
+//! storage joins to the stored event; it never filters what is kept here.
 //!
 //! Parsing/normalization/unzip here are pure and offline-testable; only
 //! [`crate::GdeltSource::fetch_events`] touches the network.
