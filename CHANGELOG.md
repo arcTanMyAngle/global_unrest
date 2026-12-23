@@ -96,6 +96,9 @@ project with no published crate API to stabilize against.
 - Arrows and other symbols no longer render as □.
 - Media searches for places with short words in their names (for example
   "United States of America", "Port-au-Prince") no longer fail at GDELT.
+- GDELT GKG headlines show their dashes, quotes and apostrophes instead of
+  HTML codes such as `&#x2013;`. Headlines stored before this fix keep the
+  codes until they age out.
 
 ## [1.0.0] — 2026-12-19 — Finished: live-data desktop, services, and sources
 

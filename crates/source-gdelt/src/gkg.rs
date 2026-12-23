@@ -295,8 +295,73 @@ fn parse_date(s: &str) -> Result<DateTime<Utc>, NormalizeError> {
 fn extract_page_title(xml: &str) -> Option<String> {
     let start = xml.find("<PAGE_TITLE>")? + "<PAGE_TITLE>".len();
     let end = start + xml[start..].find("</PAGE_TITLE>")?;
-    let title = xml[start..end].trim();
+    let title = decode_entities(xml[start..end].trim());
+    let title = title.trim();
     (!title.is_empty()).then(|| title.to_owned())
+}
+
+/// GKG titles arrive HTML-escaped (`Diplomacy &#x2013; Outlet`), sometimes
+/// twice (`&amp;#x2013;`). Decode numeric references and the common named
+/// ones; leave anything unrecognised as written rather than guess.
+fn decode_entities(s: &str) -> String {
+    let once = decode_entities_once(s);
+    if once != s && once.contains('&') {
+        decode_entities_once(&once)
+    } else {
+        once
+    }
+}
+
+fn decode_entities_once(s: &str) -> String {
+    const NAMED: [(&str, char); 14] = [
+        ("amp", '&'),
+        ("lt", '<'),
+        ("gt", '>'),
+        ("quot", '"'),
+        ("apos", '\''),
+        ("nbsp", ' '),
+        ("ndash", '–'),
+        ("mdash", '—'),
+        ("lsquo", '‘'),
+        ("rsquo", '’'),
+        ("ldquo", '“'),
+        ("rdquo", '”'),
+        ("hellip", '…'),
+        ("laquo", '«'),
+    ];
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp + 1..];
+        // An entity name is short; a far-off `;` belongs to other text.
+        let decoded = tail.find(';').filter(|&semi| semi <= 10).and_then(|semi| {
+            let name = &tail[..semi];
+            let ch = if let Some(num) = name.strip_prefix('#') {
+                let code = match num.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => num.parse::<u32>().ok(),
+                };
+                code.and_then(char::from_u32)
+                    .filter(|c| !c.is_control() || c.is_whitespace())
+            } else {
+                NAMED.iter().find(|(n, _)| *n == name).map(|&(_, c)| c)
+            };
+            ch.map(|c| (c, semi))
+        });
+        match decoded {
+            Some((c, semi)) => {
+                out.push(if c.is_whitespace() { ' ' } else { c });
+                rest = &tail[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Document-level `Themes` (`;`-separated), lowercased and deduped. Shared by
@@ -583,6 +648,30 @@ mod tests {
             window_url(ts),
             "http://data.gdeltproject.org/gdeltv2/20260819041500.gkg.csv.zip"
         );
+    }
+
+    #[test]
+    fn page_titles_are_unescaped() {
+        let title = |t: &str| extract_page_title(&format!("<PAGE_TITLE>{t}</PAGE_TITLE>"));
+        // As seen live (2026-12-22): numeric references, sometimes escaped twice.
+        assert_eq!(
+            title("Regional Diplomacy &#x2013; Ghanamma.com").as_deref(),
+            Some("Regional Diplomacy – Ghanamma.com")
+        );
+        assert_eq!(
+            title("Ice &amp;#8217;s edge").as_deref(),
+            Some("Ice ’s edge")
+        );
+        assert_eq!(
+            title("Q&amp;A: &quot;why&quot; &lt;now&gt;").as_deref(),
+            Some("Q&A: \"why\" <now>")
+        );
+        // Not an entity, or one we do not know: kept as written.
+        assert_eq!(title("AT&T & co; ltd").as_deref(), Some("AT&T & co; ltd"));
+        assert_eq!(title("&bogus; &#xZZ;").as_deref(), Some("&bogus; &#xZZ;"));
+        // Control characters are never produced; whitespace collapses to a space.
+        assert_eq!(title("a&#0;b&#10;c").as_deref(), Some("a&#0;b c"));
+        assert_eq!(title("&nbsp;").as_deref(), None);
     }
 
     #[test]
