@@ -126,7 +126,10 @@ impl Gazetteer {
         let title = match (self.city_by_cell.get(&cell), &country) {
             (Some((city, _)), _) => format!("Area around {city}"),
             (None, Some((name, _))) => format!("Area in {name}"),
-            (None, None) => "Open water".to_string(),
+            (None, None) => match coast_country(countries, cell) {
+                Some(name) => format!("Area off {name}"),
+                None => "Open water".to_string(),
+            },
         };
         Place {
             kind: PlaceKind::Area,
@@ -140,7 +143,8 @@ impl Gazetteer {
     }
 
     /// Short name for a hex, for lists such as the top movers: "Paris
-    /// area", else the country it is in, else the raw cell key over water.
+    /// area", else the country it is in, else the coast its corners touch
+    /// ("United Kingdom (coast)"), else the raw cell key over open water.
     pub fn area_name(&self, countries: &CountryIndex, cell: u64) -> String {
         if let Some((city, _)) = self.city_by_cell.get(&cell) {
             return format!("{city} area");
@@ -149,8 +153,34 @@ impl Gazetteer {
             .ok()
             .and_then(|(lon, lat)| countries.country_at(lon, lat))
             .map(|c| format!("{} (part)", c.name))
+            .or_else(|| coast_country(countries, cell).map(|name| format!("{name} (coast)")))
             .unwrap_or_else(|| format!("cell {cell:#x}"))
     }
+}
+
+/// The country most of a sea-centred hex's corners fall in, for a hex whose
+/// centre is offshore but whose edge reaches land (the Irish Sea hex around
+/// the Isle of Man). Names only where the hex itself reaches; `None` for
+/// open water.
+fn coast_country(countries: &CountryIndex, cell: u64) -> Option<String> {
+    let corners = geo_utils::cell_boundary_lonlat(cell).ok()?;
+    let mut tally: Vec<(&str, usize)> = Vec::new();
+    for (lon, lat) in corners {
+        if let Some(c) = countries.country_at(lon, lat) {
+            match tally.iter_mut().find(|(name, _)| *name == c.name) {
+                Some((_, n)) => *n += 1,
+                None => tally.push((c.name.as_str(), 1)),
+            }
+        }
+    }
+    // Ties keep the first corner's country, so the label is stable.
+    let mut best: Option<(&str, usize)> = None;
+    for (name, n) in tally {
+        if best.is_none_or(|(_, b)| n > b) {
+            best = Some((name, n));
+        }
+    }
+    best.map(|(name, _)| name.to_owned())
 }
 
 /// A whole country by ISO alpha-3, or `None` for a code the bundled
@@ -388,5 +418,21 @@ mod tests {
         let open = g.area(&countries, sea, None);
         assert_eq!(open.title, "Open water");
         assert!(open.country.is_none());
+        assert_eq!(g.area_name(&countries, sea), format!("cell {sea:#x}"));
+    }
+
+    #[test]
+    fn a_hex_centred_offshore_is_named_for_the_coast_it_reaches() {
+        let (countries, g) = index();
+        // Seen live as a top mover labelled "cell 0x831950fffffffff": the
+        // Irish Sea hex around the Isle of Man, whose corners reach Britain.
+        let cell = 0x0831_950f_ffff_ffff_u64;
+        let (lon, lat) = geo_utils::cell_center_lonlat(cell).unwrap();
+        assert!(countries.country_at(lon, lat).is_none(), "centre is at sea");
+        assert_eq!(g.area_name(&countries, cell), "United Kingdom (coast)");
+        assert_eq!(
+            g.area(&countries, cell, None).title,
+            "Area off United Kingdom"
+        );
     }
 }

@@ -99,6 +99,9 @@ project with no published crate API to stabilize against.
 - GDELT GKG headlines show their dashes, quotes and apostrophes instead of
   HTML codes such as `&#x2013;`. Headlines stored before this fix keep the
   codes until they age out.
+- A map hex centred offshore whose edge reaches land is named for that
+  coast ("United Kingdom (coast)", "Area off United Kingdom") in top
+  movers and the inspector, instead of a raw cell key.
 
 ## [1.0.0] — 2026-12-19 — Finished: live-data desktop, services, and sources
 
