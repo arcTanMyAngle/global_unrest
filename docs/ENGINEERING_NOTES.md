@@ -178,6 +178,12 @@ read [ROADMAP.md](ROADMAP.md); for what changed read
 - **GDELT DOC has no per-article coordinates** — source-country precision
   only, which is why DOC attention shades regions and never renders a point.
   Watch the FIPS/ISO collisions (AU/AS, CH/SZ, CI).
+- **A short FIPS table silently drops countries.** Until 2026-12-23 the
+  FIPS → ISO table had 52 codes, so GDELT records in 95 other countries
+  (Syria, Sudan, Venezuela, Cuba…) stored an empty `country_iso`: they
+  shaded hexes but vanished from every country view. GDELT also uses codes
+  Natural Earth lacks (`OD` South Sudan, `RB` Serbia, `WE`/`GZ`). When
+  countries look missing, count empty `country_iso` rows first.
 - **GDELT dump 404s are cached for an hour.** `data.gdeltproject.org` is a
   Cloud Storage website bucket behind Google's edge cache, which caches a 404
   as `Cache-Control: public, max-age=3600`. `lastupdate.txt` is never cached

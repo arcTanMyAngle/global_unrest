@@ -97,6 +97,13 @@ project with no published crate API to stabilize against.
 
 ### Fixed
 
+- **News from 95 more countries.** GDELT records from countries outside a
+  52-code lookup (Syria, Sudan, South Sudan, Venezuela, Cuba, Somalia,
+  Afghanistan, Myanmar, Haiti, Yemen and more) were stored without a
+  country, so they never reached a country's briefing or search. The
+  lookup now covers 238 codes; in sampled windows the countries with news
+  rise from 52 to 147. Records stored before the fix keep no country until
+  they age out.
 - Point markers no longer go missing in a window crowded with records of
   hidden kinds: the kind filter now runs before the 100,000-row cap.
 - Arrows and other symbols no longer render as □.

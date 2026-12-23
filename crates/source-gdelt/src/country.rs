@@ -123,63 +123,255 @@ const fn c(iso_a3: &'static str, lat: f64, lon: f64) -> Country {
 /// `country_iso` empty rather than guessing.
 pub fn iso3_from_fips(fips: &str) -> Option<&'static str> {
     let key = fips.trim().to_ascii_uppercase();
-    FIPS.iter().find(|(f, _)| *f == key).map(|(_, iso)| *iso)
+    FIPS.binary_search_by(|(f, _)| (*f).cmp(key.as_str()))
+        .ok()
+        .map(|i| FIPS[i].1)
 }
 
-/// FIPS 10-4 → ISO-A3 for the same country set as [`TABLE`].
+/// FIPS 10-4 → ISO-A3, sorted by FIPS code for a binary search. Built from
+/// Natural Earth's `FIPS_10`/`ISO_A3` (`assets/natural_earth`), plus the
+/// territories and GDELT-specific codes it lacks (`OD` South Sudan, `RB`
+/// Serbia, `WE`/`GZ` the Palestinian territories). A code missing here leaves
+/// a record's `country_iso` empty, which hides it from every country view.
 const FIPS: &[(&str, &str)] = &[
-    ("US", "USA"),
-    ("UK", "GBR"),
-    ("FR", "FRA"),
-    ("GM", "DEU"),
-    ("SP", "ESP"),
-    ("PO", "PRT"),
-    ("IT", "ITA"),
-    ("EI", "IRL"),
-    ("NL", "NLD"),
-    ("BE", "BEL"),
-    ("SZ", "CHE"),
-    ("AU", "AUT"),
-    ("PL", "POL"),
-    ("SW", "SWE"),
-    ("NO", "NOR"),
-    ("FI", "FIN"),
-    ("DA", "DNK"),
-    ("GR", "GRC"),
-    ("UP", "UKR"),
-    ("RS", "RUS"),
-    ("TU", "TUR"),
-    ("EG", "EGY"),
-    ("IS", "ISR"),
-    ("SA", "SAU"),
-    ("AE", "ARE"),
-    ("IR", "IRN"),
-    ("IZ", "IRQ"),
-    ("NI", "NGA"),
-    ("KE", "KEN"),
-    ("ET", "ETH"),
-    ("SF", "ZAF"),
-    ("CH", "CHN"),
-    ("JA", "JPN"),
-    ("KS", "KOR"),
-    ("IN", "IND"),
-    ("PK", "PAK"),
-    ("BG", "BGD"),
-    ("ID", "IDN"),
-    ("RP", "PHL"),
-    ("TH", "THA"),
-    ("VM", "VNM"),
-    ("MY", "MYS"),
-    ("AS", "AUS"),
-    ("NZ", "NZL"),
-    ("FJ", "FJI"),
-    ("CA", "CAN"),
-    ("MX", "MEX"),
-    ("BR", "BRA"),
-    ("AR", "ARG"),
-    ("CI", "CHL"),
-    ("CO", "COL"),
-    ("EZ", "CZE"),
+    ("AA", "ABW"), // Aruba
+    ("AC", "ATG"), // Antigua and Barbuda
+    ("AE", "ARE"), // United Arab Emirates
+    ("AF", "AFG"), // Afghanistan
+    ("AG", "DZA"), // Algeria
+    ("AJ", "AZE"), // Azerbaijan
+    ("AL", "ALB"), // Albania
+    ("AM", "ARM"), // Armenia
+    ("AN", "AND"), // Andorra
+    ("AO", "AGO"), // Angola
+    ("AQ", "ASM"), // American Samoa
+    ("AR", "ARG"), // Argentina
+    ("AS", "AUS"), // Australia
+    ("AU", "AUT"), // Austria
+    ("AV", "AIA"), // Anguilla
+    ("AY", "ATA"), // Antarctica
+    ("BA", "BHR"), // Bahrain
+    ("BB", "BRB"), // Barbados
+    ("BC", "BWA"), // Botswana
+    ("BD", "BMU"), // Bermuda
+    ("BE", "BEL"), // Belgium
+    ("BF", "BHS"), // Bahamas
+    ("BG", "BGD"), // Bangladesh
+    ("BH", "BLZ"), // Belize
+    ("BK", "BIH"), // Bosnia and Herz.
+    ("BL", "BOL"), // Bolivia
+    ("BM", "MMR"), // Myanmar
+    ("BN", "BEN"), // Benin
+    ("BO", "BLR"), // Belarus
+    ("BP", "SLB"), // Solomon Is.
+    ("BR", "BRA"), // Brazil
+    ("BT", "BTN"), // Bhutan
+    ("BU", "BGR"), // Bulgaria
+    ("BX", "BRN"), // Brunei
+    ("BY", "BDI"), // Burundi
+    ("CA", "CAN"), // Canada
+    ("CB", "KHM"), // Cambodia
+    ("CD", "TCD"), // Chad
+    ("CE", "LKA"), // Sri Lanka
+    ("CF", "COG"), // Congo
+    ("CG", "COD"), // Dem. Rep. Congo
+    ("CH", "CHN"), // China
+    ("CI", "CHL"), // Chile
+    ("CJ", "CYM"), // Cayman Islands
+    ("CM", "CMR"), // Cameroon
+    ("CN", "COM"), // Comoros
+    ("CO", "COL"), // Colombia
+    ("CQ", "MNP"), // Northern Mariana Islands
+    ("CS", "CRI"), // Costa Rica
+    ("CT", "CAF"), // Central African Rep.
+    ("CU", "CUB"), // Cuba
+    ("CV", "CPV"), // Cabo Verde
+    ("CW", "COK"), // Cook Islands
+    ("CY", "CYP"), // Cyprus
+    ("DA", "DNK"), // Denmark
+    ("DJ", "DJI"), // Djibouti
+    ("DO", "DMA"), // Dominica
+    ("DR", "DOM"), // Dominican Rep.
+    ("EC", "ECU"), // Ecuador
+    ("EG", "EGY"), // Egypt
+    ("EI", "IRL"), // Ireland
+    ("EK", "GNQ"), // Eq. Guinea
+    ("EN", "EST"), // Estonia
+    ("ER", "ERI"), // Eritrea
+    ("ES", "SLV"), // El Salvador
+    ("ET", "ETH"), // Ethiopia
+    ("EZ", "CZE"), // Czechia
+    ("FG", "GUF"), // French Guiana
+    ("FI", "FIN"), // Finland
+    ("FJ", "FJI"), // Fiji
+    ("FK", "FLK"), // Falkland Is.
+    ("FM", "FSM"), // Micronesia
+    ("FO", "FRO"), // Faroe Islands
+    ("FP", "PYF"), // French Polynesia
+    ("FR", "FRA"), // France
+    ("FS", "ATF"), // Fr. S. Antarctic Lands
+    ("GA", "GMB"), // Gambia
+    ("GB", "GAB"), // Gabon
+    ("GG", "GEO"), // Georgia
+    ("GH", "GHA"), // Ghana
+    ("GI", "GIB"), // Gibraltar
+    ("GJ", "GRD"), // Grenada
+    ("GK", "GGY"), // Guernsey
+    ("GL", "GRL"), // Greenland
+    ("GM", "DEU"), // Germany
+    ("GP", "GLP"), // Guadeloupe
+    ("GQ", "GUM"), // Guam
+    ("GR", "GRC"), // Greece
+    ("GT", "GTM"), // Guatemala
+    ("GV", "GIN"), // Guinea
+    ("GY", "GUY"), // Guyana
+    ("GZ", "PSE"), // Gaza Strip
+    ("HA", "HTI"), // Haiti
+    ("HK", "HKG"), // Hong Kong
+    ("HO", "HND"), // Honduras
+    ("HR", "HRV"), // Croatia
+    ("HU", "HUN"), // Hungary
+    ("IC", "ISL"), // Iceland
+    ("ID", "IDN"), // Indonesia
+    ("IM", "IMN"), // Isle of Man
+    ("IN", "IND"), // India
+    ("IR", "IRN"), // Iran
+    ("IS", "ISR"), // Israel
+    ("IT", "ITA"), // Italy
+    ("IV", "CIV"), // Côte d'Ivoire
+    ("IZ", "IRQ"), // Iraq
+    ("JA", "JPN"), // Japan
+    ("JE", "JEY"), // Jersey
+    ("JM", "JAM"), // Jamaica
+    ("JO", "JOR"), // Jordan
+    ("KE", "KEN"), // Kenya
+    ("KG", "KGZ"), // Kyrgyzstan
+    ("KN", "PRK"), // North Korea
+    ("KR", "KIR"), // Kiribati
+    ("KS", "KOR"), // South Korea
+    ("KU", "KWT"), // Kuwait
+    ("KV", "KOS"), // Kosovo
+    ("KZ", "KAZ"), // Kazakhstan
+    ("LA", "LAO"), // Laos
+    ("LE", "LBN"), // Lebanon
+    ("LG", "LVA"), // Latvia
+    ("LH", "LTU"), // Lithuania
+    ("LI", "LBR"), // Liberia
+    ("LO", "SVK"), // Slovakia
+    ("LS", "LIE"), // Liechtenstein
+    ("LT", "LSO"), // Lesotho
+    ("LU", "LUX"), // Luxembourg
+    ("LY", "LBY"), // Libya
+    ("MA", "MDG"), // Madagascar
+    ("MB", "MTQ"), // Martinique
+    ("MC", "MAC"), // Macau
+    ("MD", "MDA"), // Moldova
+    ("MF", "MYT"), // Mayotte
+    ("MG", "MNG"), // Mongolia
+    ("MH", "MSR"), // Montserrat
+    ("MI", "MWI"), // Malawi
+    ("MJ", "MNE"), // Montenegro
+    ("MK", "MKD"), // North Macedonia
+    ("ML", "MLI"), // Mali
+    ("MN", "MCO"), // Monaco
+    ("MO", "MAR"), // Morocco
+    ("MP", "MUS"), // Mauritius
+    ("MR", "MRT"), // Mauritania
+    ("MT", "MLT"), // Malta
+    ("MU", "OMN"), // Oman
+    ("MV", "MDV"), // Maldives
+    ("MX", "MEX"), // Mexico
+    ("MY", "MYS"), // Malaysia
+    ("MZ", "MOZ"), // Mozambique
+    ("NC", "NCL"), // New Caledonia
+    ("NE", "NIU"), // Niue
+    ("NG", "NER"), // Niger
+    ("NH", "VUT"), // Vanuatu
+    ("NI", "NGA"), // Nigeria
+    ("NL", "NLD"), // Netherlands
+    ("NO", "NOR"), // Norway
+    ("NP", "NPL"), // Nepal
+    ("NR", "NRU"), // Nauru
+    ("NS", "SUR"), // Suriname
+    ("NU", "NIC"), // Nicaragua
+    ("NZ", "NZL"), // New Zealand
+    ("OD", "SSD"), // South Sudan (GDELT code)
+    ("PA", "PRY"), // Paraguay
+    ("PC", "PCN"), // Pitcairn
+    ("PE", "PER"), // Peru
+    ("PK", "PAK"), // Pakistan
+    ("PL", "POL"), // Poland
+    ("PM", "PAN"), // Panama
+    ("PO", "PRT"), // Portugal
+    ("PP", "PNG"), // Papua New Guinea
+    ("PS", "PLW"), // Palau
+    ("PU", "GNB"), // Guinea-Bissau
+    ("QA", "QAT"), // Qatar
+    ("RB", "SRB"), // Serbia (GDELT code)
+    ("RE", "REU"), // Reunion
+    ("RI", "SRB"), // Serbia
+    ("RM", "MHL"), // Marshall Islands
+    ("RO", "ROU"), // Romania
+    ("RP", "PHL"), // Philippines
+    ("RQ", "PRI"), // Puerto Rico
+    ("RS", "RUS"), // Russia
+    ("RW", "RWA"), // Rwanda
+    ("SA", "SAU"), // Saudi Arabia
+    ("SB", "SPM"), // Saint Pierre and Miquelon
+    ("SC", "KNA"), // Saint Kitts and Nevis
+    ("SE", "SYC"), // Seychelles
+    ("SF", "ZAF"), // South Africa
+    ("SG", "SEN"), // Senegal
+    ("SH", "SHN"), // Saint Helena
+    ("SI", "SVN"), // Slovenia
+    ("SL", "SLE"), // Sierra Leone
+    ("SM", "SMR"), // San Marino
+    ("SN", "SGP"), // Singapore
+    ("SO", "SOM"), // Somalia
+    ("SP", "ESP"), // Spain
+    ("ST", "LCA"), // Saint Lucia
+    ("SU", "SDN"), // Sudan
+    ("SV", "SJM"), // Svalbard
+    ("SW", "SWE"), // Sweden
+    ("SY", "SYR"), // Syria
+    ("SZ", "CHE"), // Switzerland
+    ("TD", "TTO"), // Trinidad and Tobago
+    ("TH", "THA"), // Thailand
+    ("TI", "TJK"), // Tajikistan
+    ("TK", "TCA"), // Turks and Caicos
+    ("TN", "TON"), // Tonga
+    ("TO", "TGO"), // Togo
+    ("TP", "STP"), // Sao Tome and Principe
+    ("TS", "TUN"), // Tunisia
+    ("TT", "TLS"), // Timor-Leste
+    ("TU", "TUR"), // Turkey
+    ("TV", "TUV"), // Tuvalu
+    ("TW", "TWN"), // Taiwan
+    ("TX", "TKM"), // Turkmenistan
+    ("TZ", "TZA"), // Tanzania
+    ("UG", "UGA"), // Uganda
+    ("UK", "GBR"), // United Kingdom
+    ("UP", "UKR"), // Ukraine
+    ("US", "USA"), // United States of America
+    ("UV", "BFA"), // Burkina Faso
+    ("UY", "URY"), // Uruguay
+    ("UZ", "UZB"), // Uzbekistan
+    ("VC", "VCT"), // Saint Vincent and the Grenadines
+    ("VE", "VEN"), // Venezuela
+    ("VI", "VGB"), // British Virgin Islands
+    ("VM", "VNM"), // Vietnam
+    ("VQ", "VIR"), // US Virgin Islands
+    ("VT", "VAT"), // Holy See
+    ("WA", "NAM"), // Namibia
+    ("WE", "PSE"), // West Bank
+    ("WF", "WLF"), // Wallis and Futuna
+    ("WI", "ESH"), // W. Sahara
+    ("WS", "WSM"), // Samoa
+    ("WZ", "SWZ"), // eSwatini
+    ("YI", "SRB"), // Serbia and Montenegro (legacy)
+    ("YM", "YEM"), // Yemen
+    ("ZA", "ZMB"), // Zambia
+    ("ZI", "ZWE"), // Zimbabwe
 ];
 
 #[cfg(test)]
@@ -244,10 +436,49 @@ mod tests {
     }
 
     #[test]
-    fn every_fips_iso3_is_a_known_iso3() {
-        let known: std::collections::HashSet<&str> = TABLE.iter().map(|(_, c)| c.iso_a3).collect();
+    fn the_fips_table_is_sorted_unique_and_well_formed() {
+        for pair in FIPS.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "unsorted or duplicate: {pair:?}");
+        }
         for (fips, iso) in FIPS {
-            assert!(known.contains(iso), "FIPS `{fips}` -> unknown ISO `{iso}`");
+            assert!(fips.len() == 2 && fips.bytes().all(|b| b.is_ascii_uppercase()));
+            assert!(iso.len() == 3 && iso.bytes().all(|b| b.is_ascii_uppercase()));
+        }
+        // Every country the name table knows has a FIPS code too.
+        let isos: std::collections::HashSet<&str> = FIPS.iter().map(|(_, iso)| *iso).collect();
+        for (name, c) in TABLE {
+            assert!(
+                isos.contains(c.iso_a3),
+                "`{name}` ({}) has no FIPS code",
+                c.iso_a3
+            );
+        }
+    }
+
+    #[test]
+    fn rarely_covered_countries_resolve() {
+        // Measured 2026-12-23: these were among the 95 countries whose GDELT
+        // records stored an empty `country_iso` under the old 52-code table.
+        for (fips, iso) in [
+            ("SY", "SYR"),
+            ("VE", "VEN"),
+            ("CU", "CUB"),
+            ("SU", "SDN"),
+            ("AF", "AFG"),
+            ("SO", "SOM"),
+            ("BM", "MMR"),
+            ("HA", "HTI"),
+            ("YM", "YEM"),
+            // GDELT's own codes and territories Natural Earth 110m lacks.
+            ("OD", "SSD"),
+            ("RB", "SRB"),
+            ("WE", "PSE"),
+            ("GZ", "PSE"),
+            ("SN", "SGP"),
+            ("MT", "MLT"),
+            ("HK", "HKG"),
+        ] {
+            assert_eq!(iso3_from_fips(fips), Some(iso), "{fips}");
         }
     }
 }

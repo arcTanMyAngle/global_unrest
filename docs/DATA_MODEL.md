@@ -164,7 +164,8 @@ fallible per record → `ingest_log`):
   (four live windows, 2026-12-22). `severity` is
   derived from the Goldstein scale (hostile half → [0,1]); `source_event_id`
   is `GLOBALEVENTID`; FIPS `ActionGeo_CountryCode` → ISO-A3 via
-  `source-gdelt::country`. Events dumps carry no GKG themes, so `themes` is
+  `source-gdelt::country` (238 codes: Natural Earth's `FIPS_10` plus
+  GDELT's own and territories; GKG `V2Locations` use the same table). Events dumps carry no GKG themes, so `themes` is
   empty. Dumps (Events and GKG) are fetched from
   `storage.googleapis.com/data.gdeltproject.org`; if the window
   `lastupdate.txt` names is not published yet, up to four earlier windows are
