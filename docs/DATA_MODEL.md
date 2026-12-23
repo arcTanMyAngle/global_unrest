@@ -169,6 +169,20 @@ fallible per record → `ingest_log`):
   `storage.googleapis.com/data.gdeltproject.org`; if the window
   `lastupdate.txt` names is not published yet, up to four earlier windows are
   tried, and the coverage-ledger row records the window actually fetched.
+- **Mentions 2.0 15-minute CSV-zip dumps** → no records of their own; they
+  corroborate the Events rows already stored. Each 16-column row is one
+  article mentioning one `GLOBALEVENTID`; only the event id, the
+  `MentionSourceName` (lower-cased, leading `www.` removed, empty skipped)
+  and `MentionTimeDate` are kept, once per (event, outlet) per file. **No
+  URL, tone, offsets or text.** Same-window mentions reproduce the export's
+  `NumSources` exactly; about 55% of a window's mentions refer to events first
+  seen in earlier windows, which is how an event's outlet count grows after
+  first sight (real dumps, 2026-12-23). Storage keeps only mentions of stored
+  GDELT events (`event_mentions`, migration 0007). This is reporting breadth,
+  never confirmation, and it feeds no score, bucket, baseline, spike or
+  attention count. The leg shares the cycle's `lastupdate.txt` read and the
+  same four-window fallback; a failed Mentions leg makes the cycle `partial`
+  ("Mentions: …") but never keeps it online when every record leg failed.
 - **GKG 2.1 15-minute CSV-zip dumps** → `MediaAttention`/`NewsAttention` with
   `LocationRole::MentionedPlace`: the places a story names, from
   `V2EnhancedLocations`, with per-mention precision (country mentions carry
@@ -433,7 +447,7 @@ parents via `geo_utils::cell_parent` at display time). Carries:
 - `schema_version(version, applied_at)` — migration ledger. Migrations are
   applied by version from `crates/storage/migrations/`: `0001_init`,
   `0002_scores`, `0003_daily_digest`, `0004_signal_families`,
-  `0005_coverage_ledger`, `0006_place_briefing`.
+  `0005_coverage_ledger`, `0006_place_briefing`, `0007_event_mentions`.
 - `storage_meta(key, value)` — small durable flags owned by the store itself,
   currently `derived_rebuild_required`. A migration that invalidates derived
   rows sets it rather than rebuilding inline; `StorageHandle::open` performs
@@ -495,6 +509,9 @@ parents via `geo_utils::cell_parent` at display time). Carries:
   still needs fetching; `failed`/`truncated` rows are gaps, and a config or
   adapter-version change starts a fresh ledger line (docs/adr/0002-gdelt-gkg-over-geo.md).
   Insertion is idempotent per key.
+- `event_mentions(event_id, outlet, first_seen_epoch_s)` — one row per
+  (stored GDELT event, outlet) seen in a Mentions dump (below). Read only as
+  an outlet count; never exported to Parquet snapshots or the API.
 
 ### Migration 0004 — signal families
 
@@ -549,6 +566,27 @@ purge's table swap recreates it alongside `idx_events_ts` and
 `idx_events_cell`. It also sets `derived_rebuild_required`, because the
 family tables now leave out publisher-origin rows and existing rows were
 built with them.
+
+### Migration 0007 — event mentions
+
+A plain `CREATE TABLE event_mentions (event_id BIGINT, outlet VARCHAR,
+first_seen_epoch_s BIGINT)` with a non-unique index on `event_id`, and
+deliberately **no primary key**: its rows are deleted with their events, and
+DuckDB's unique/primary-key ART index can fail large predicate `DELETE`s.
+`StorageHandle::record_mentions` (fire-and-forget, like `set_retention`)
+inserts, in 500-row statements, only mentions whose `event_id` is a stored
+`source = 'gdelt'` event (semi-join) and whose (event, outlet) pair is not
+already stored (anti-join), keeping the earliest mention time. The desktop
+queues it right after the same batch's `ingest`; the actor is FIFO, so those
+events exist first and the refresh that follows the ingest reply sees the
+rows (no `data_generation` bump: no derived table reads it). A retention
+prune and any source purge delete mentions whose event is gone.
+
+Readers: `LedgerRow::outlets` is `GREATEST(distinct_source_count,
+count(DISTINCT outlet))` per ledger row (never a sum: same-window mentions
+already make up `NumSources`), and the place briefing's GDELT
+`RecordedEvent` `SourceBrief::multi_outlet` counts that window's GDELT
+recorded events with two or more outlets. Neither is a truth claim.
 
 ### Place-scoped reads (`crates/storage/src/briefing.rs`)
 

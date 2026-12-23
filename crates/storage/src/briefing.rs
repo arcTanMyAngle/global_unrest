@@ -15,6 +15,7 @@ use core_types::{BUCKET_SECS, SignalFamily, SourceId, UNLOCATED_H3_CELL, bucket_
 use duckdb::{Connection, params};
 
 use crate::actor::u64_to_db;
+use crate::mentions::gdelt_multi_outlet_events;
 use crate::queries::{parse_family, parse_source};
 use crate::types::{EpochWindow, StorageError};
 
@@ -92,6 +93,10 @@ pub struct SourceBrief {
     /// In the family's own unit (articles, records, alerts, posts).
     pub volume: u64,
     pub latest_epoch_s: i64,
+    /// Of `records`, how many two or more distinct outlets reported (GDELT
+    /// recorded events only, counted with later Mentions; 0 otherwise).
+    /// Reporting breadth, never confirmation.
+    pub multi_outlet: u64,
 }
 
 /// A family's count in this window against that family's own trailing
@@ -262,7 +267,17 @@ pub(crate) fn do_place_briefing(
             records,
             volume,
             latest_epoch_s: latest,
+            multi_outlet: 0,
         });
+    }
+    // Reporting breadth of GDELT's recorded events, read only when it has some.
+    if let Some(gdelt) = families
+        .iter_mut()
+        .filter(|f| f.family == SignalFamily::RecordedEvent)
+        .flat_map(|f| f.sources.iter_mut())
+        .find(|s| s.source == SourceId::Gdelt)
+    {
+        gdelt.multi_outlet = gdelt_multi_outlet_events(conn, scope, window)?;
     }
 
     let cells = place_cells(conn, scope)?;

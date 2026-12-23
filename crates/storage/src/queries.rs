@@ -12,6 +12,7 @@ use duckdb::{Connection, params};
 use crate::actor::{u64_from_db, u64_to_db};
 use crate::briefing::{COUNTED_KEY, NOT_PUBLISHER_ORIGIN, PlaceScope};
 use crate::ingest::read_theme_score_events;
+use crate::mentions::OUTLETS_EXPR;
 use crate::types::{
     AlertCell, BaselineDbRow, CoverageWindow, EpochWindow, EventPoint, HeadlineRow, IngestLogRow,
     LedgerRow, MAX_DETAIL_ROWS, MAX_POINT_ROWS, MAX_SOURCE_LINK_ROWS, RegionDetail,
@@ -417,13 +418,22 @@ pub(crate) fn do_region_events(
     )?;
 
     // `id` breaks ties so paging can't show the same row twice or skip one
-    // when several events share a timestamp.
+    // when several events share a timestamp. The page is cut first, so the
+    // mention join only ever groups that page's rows.
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, ts_epoch_s, kind, source, location_precision, location_confidence,
-                severity, headline, outlet_domains, urls
-         FROM events {where_}
-         ORDER BY ts_epoch_s DESC, id DESC
-         LIMIT ? OFFSET ?"
+        "WITH page AS (
+             SELECT id, ts_epoch_s, kind, source, location_precision, location_confidence,
+                    severity, headline, outlet_domains, urls, distinct_source_count
+             FROM events {where_}
+             ORDER BY ts_epoch_s DESC, id DESC
+             LIMIT ? OFFSET ?
+         )
+         SELECT e.id, e.ts_epoch_s, e.kind, e.source, e.location_precision,
+                e.location_confidence, e.severity, e.headline, e.outlet_domains, e.urls,
+                {OUTLETS_EXPR}
+         FROM page AS e LEFT JOIN event_mentions AS m ON m.event_id = e.id
+         GROUP BY ALL
+         ORDER BY e.ts_epoch_s DESC, e.id DESC"
     ))?;
     let rows = stmt.query_map(
         params![cell, window.0, window.1, limit as i64, offset as i64],
@@ -439,6 +449,7 @@ pub(crate) fn do_region_events(
                 r.get::<_, Option<String>>(7)?,
                 r.get::<_, String>(8)?,
                 r.get::<_, String>(9)?,
+                r.get::<_, i64>(10)?,
             ))
         },
     )?;
@@ -456,6 +467,7 @@ pub(crate) fn do_region_events(
             headline,
             domains_s,
             urls_s,
+            outlets,
         ) = row?;
         out.push(LedgerRow {
             id: u64_from_db(id),
@@ -468,6 +480,7 @@ pub(crate) fn do_region_events(
             headline,
             outlet_domains: serde_json::from_str(&domains_s).unwrap_or_default(),
             urls: serde_json::from_str(&urls_s).unwrap_or_default(),
+            outlets: outlets.clamp(0, i64::from(u32::MAX)) as u32,
         });
     }
     Ok(RegionEventsPage {

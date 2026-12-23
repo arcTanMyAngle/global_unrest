@@ -226,6 +226,12 @@ pub struct LedgerRow {
     pub headline: Option<String>,
     pub outlet_domains: Vec<String>,
     pub urls: Vec<String>,
+    /// Distinct outlets on record as reporting this event: the larger of the
+    /// source's own count (`distinct_source_count`, GDELT `NumSources`) and,
+    /// for GDELT, the outlets that mentioned it in later windows
+    /// (`event_mentions`, migration 0007). Reporting breadth, not
+    /// confirmation.
+    pub outlets: u32,
 }
 
 /// One page of a region's event ledger, plus the total so the UI can show

@@ -13,6 +13,7 @@ mod actor;
 mod briefing;
 mod digest;
 mod ingest;
+mod mentions;
 mod queries;
 mod settings;
 mod snapshot;
@@ -26,6 +27,7 @@ pub use briefing::{
     PlaceScope, SourceBrief,
 };
 pub use ingest::partition_normalized;
+pub use mentions::EventMention;
 pub use settings::SettingsDb;
 pub use types::{
     AlertCell, BaselineDbRow, CoverageStatus, CoverageWindow, DIGEST_FACTS_SCHEMA_VERSION,

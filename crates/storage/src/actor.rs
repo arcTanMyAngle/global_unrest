@@ -17,6 +17,7 @@ use crate::digest::{
     do_digest_days, do_digest_facts, do_load_digest, do_store_digest, prune_stale_digests,
 };
 use crate::ingest::{do_ingest, do_purge_source, rebuild_if_marked};
+use crate::mentions::{EventMention, do_record_mentions};
 use crate::queries::{
     ThemeScoreCache, do_alert_cells, do_baselines, do_coverage_covered, do_ingest_log,
     do_query_buckets, do_query_points, do_record_coverage, do_region_detail, do_region_events,
@@ -36,6 +37,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_signal_families.sql")),
     (5, include_str!("../migrations/0005_coverage_ledger.sql")),
     (6, include_str!("../migrations/0006_place_briefing.sql")),
+    (7, include_str!("../migrations/0007_event_mentions.sql")),
 ];
 
 enum Cmd {
@@ -46,6 +48,9 @@ enum Cmd {
     },
     SetRetention {
         days: Option<u32>,
+    },
+    RecordMentions {
+        mentions: Vec<EventMention>,
     },
     PurgeSource {
         source: core_types::SourceId,
@@ -227,6 +232,7 @@ impl Cmd {
             | Cmd::LoadDigest { .. } => true,
             Cmd::Ingest { .. }
             | Cmd::SetRetention { .. }
+            | Cmd::RecordMentions { .. }
             | Cmd::PurgeSource { .. }
             | Cmd::RecordCoverage { .. }
             | Cmd::ExportParquet { .. }
@@ -349,6 +355,18 @@ impl StorageHandle {
     /// `None` or 0 disables pruning (keep everything). Fire-and-forget.
     pub fn set_retention(&self, days: Option<u32>) {
         self.send(Cmd::SetRetention { days });
+    }
+
+    /// Record which outlets mentioned stored GDELT events (Mentions dumps).
+    /// Only mentions of events already stored are kept, each (event, outlet)
+    /// pair once. Fire-and-forget: queue it right after the
+    /// [`ingest`](Self::ingest) of the same cycle's events, so they exist
+    /// first; the actor runs commands in order, and any read queued after
+    /// this one sees its rows. A failure is logged, never surfaced.
+    pub fn record_mentions(&self, mentions: Vec<EventMention>) {
+        if !mentions.is_empty() {
+            self.send(Cmd::RecordMentions { mentions });
+        }
     }
 
     /// Remove every event and ingest-log row attributed to `source`, then
@@ -697,6 +715,15 @@ fn actor_loop(
             }
             Cmd::SetRetention { days } => {
                 retention_days = days.filter(|d| *d > 0);
+                continue; // no reply, no repaint needed
+            }
+            Cmd::RecordMentions { mentions } => {
+                // Reads no derived table, so no data_generation bump; the
+                // refresh queries the UI sends after the ingest reply queue
+                // behind this and see its rows.
+                if let Err(e) = do_record_mentions(&conn, &mentions) {
+                    tracing::warn!(error = %e, "recording gdelt mentions failed");
+                }
                 continue; // no reply, no repaint needed
             }
             Cmd::PurgeSource { source, reply } => {

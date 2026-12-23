@@ -8,6 +8,7 @@ use core_types::{GeoTemporalEvent, IngestFailure, bucket_start_epoch};
 use duckdb::{Connection, params};
 
 use crate::actor::{u64_from_db, u64_to_db};
+use crate::mentions::prune_orphan_mentions;
 use crate::queries::{parse_family, parse_kind, parse_precision, parse_role};
 use crate::types::{IngestReport, StorageError};
 
@@ -158,6 +159,8 @@ pub(crate) fn do_purge_source(
             "DELETE FROM ingest_log WHERE source = ?",
             params![source_name],
         )?;
+        // No events of this source, so none of its mentions can stand.
+        prune_orphan_mentions(conn)?;
         return Ok(0);
     }
 
@@ -209,6 +212,8 @@ pub(crate) fn do_purge_source(
         "DELETE FROM ingest_log WHERE source = ?",
         params![source_name],
     )?;
+    // Mentions belong to GDELT events; purging GDELT clears them all.
+    prune_orphan_mentions(&tx)?;
 
     // Keep the table swap and all derived analytics atomic.
     rebuild_buckets(&tx, None)?;
@@ -241,7 +246,13 @@ fn prune_events(conn: &Connection, retention_days: i64) -> Result<usize, Storage
         * analytics::baseline::SECS_PER_DAY;
     let pruned = conn.execute("DELETE FROM events WHERE ts_epoch_s < ?", params![cutoff])?;
     if pruned > 0 {
-        tracing::info!(pruned, retention_days, "pruned events past retention");
+        let mentions = prune_orphan_mentions(conn)?;
+        tracing::info!(
+            pruned,
+            mentions,
+            retention_days,
+            "pruned events past retention"
+        );
     }
     Ok(pruned)
 }
