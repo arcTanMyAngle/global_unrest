@@ -43,6 +43,9 @@ pub struct MarkerInput {
     pub glyph: MarkerGlyph,
     /// Index back into the caller's point list (for hover/click lookups).
     pub source_index: usize,
+    /// A science & tech news record: filled with `MapStyle::marker_science`
+    /// instead of the kind's colour.
+    pub science_tech: bool,
 }
 
 pub struct MarkerLayer {
@@ -202,7 +205,9 @@ fn build_mesh<'a>(
     for p in points {
         let (x, y) = aff.apply(p.lon + lon_offset, p.lat);
         let half = marker_half_px(p.severity.unwrap_or(p.weight));
-        let color = style.marker_color(p.kind).gamma_multiply(p.alpha);
+        let color = style
+            .point_color(p.kind, p.science_tech)
+            .gamma_multiply(p.alpha);
         let corners = p.glyph.unit_corners();
         let base = mesh.vertices.len() as u32;
         mesh.vertices.extend(corners.iter().map(|c| Vertex {
@@ -234,6 +239,7 @@ mod tests {
                 alpha: 1.0,
                 glyph: MarkerGlyph::Diamond,
                 source_index: 0,
+                science_tech: false,
             },
             MarkerInput {
                 lon: 36.82,
@@ -244,6 +250,7 @@ mod tests {
                 alpha: 1.0,
                 glyph: MarkerGlyph::Diamond,
                 source_index: 1,
+                science_tech: false,
             },
         ])
     }
@@ -298,6 +305,7 @@ mod tests {
                 alpha: 1.0,
                 glyph,
                 source_index: 0,
+                science_tech: false,
             }]
         };
         let up = build_mesh(&at(MarkerGlyph::TriangleUp), &vp.affine(), 0.0, &style);
@@ -322,6 +330,7 @@ mod tests {
             alpha: 1.0,
             glyph: MarkerGlyph::Diamond,
             source_index: 0,
+            science_tech: false,
         }];
         let base_size_no_severity = vec![MarkerInput {
             lon: 0.0,
@@ -332,6 +341,7 @@ mod tests {
             alpha: 1.0,
             glyph: MarkerGlyph::Diamond,
             source_index: 0,
+            science_tech: false,
         }];
         let big = build_mesh(&low_weight_high_severity, &aff, 0.0, &style);
         let small = build_mesh(&base_size_no_severity, &aff, 0.0, &style);
@@ -358,6 +368,7 @@ mod tests {
             alpha: 0.35,
             glyph: MarkerGlyph::Diamond,
             source_index: 0,
+            science_tech: false,
         }];
         let full = vec![MarkerInput {
             alpha: 1.0,
@@ -406,6 +417,7 @@ mod tests {
                 alpha: 1.0,
                 glyph: MarkerGlyph::ALL[i % MarkerGlyph::ALL.len()],
                 source_index: i,
+                science_tech: false,
             })
             .collect()
     }
@@ -492,6 +504,7 @@ mod tests {
                 alpha: 1.0,
                 glyph: MarkerGlyph::ALL[i % MarkerGlyph::ALL.len()],
                 source_index: i,
+                science_tech: false,
             })
             .collect();
         let vp = MapViewport::fit_world(1600.0, 900.0);

@@ -62,8 +62,10 @@ pub fn page_url(day: NaiveDate) -> String {
 }
 
 /// The Current events headings this source keeps. The others (business,
-/// science, sports, arts) are dropped in [`parse_day`]: they are rarely about
-/// something happening in a place.
+/// sports, arts) are dropped in [`parse_day`]: they are rarely about
+/// something happening in a place. Science and technology is kept (about one
+/// item every four days) but marked [`core_types::SCIENCE_TECH_TOPIC`], so it
+/// is shown as its own science & tech lane and never counted with events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     ArmedConflicts,
@@ -72,6 +74,7 @@ pub enum Category {
     Politics,
     InternationalRelations,
     HealthAndEnvironment,
+    ScienceAndTechnology,
 }
 
 impl Category {
@@ -84,6 +87,7 @@ impl Category {
             "politics and elections" => Some(Self::Politics),
             "international relations" => Some(Self::InternationalRelations),
             "health and environment" => Some(Self::HealthAndEnvironment),
+            "science and technology" => Some(Self::ScienceAndTechnology),
             _ => None,
         }
     }
@@ -97,6 +101,7 @@ impl Category {
             Self::Politics => "politics",
             Self::InternationalRelations => "international_relations",
             Self::HealthAndEnvironment => "health_and_environment",
+            Self::ScienceAndTechnology => "science_and_technology",
         }
     }
 
@@ -108,6 +113,7 @@ impl Category {
             Self::Politics,
             Self::InternationalRelations,
             Self::HealthAndEnvironment,
+            Self::ScienceAndTechnology,
         ]
         .into_iter()
         .find(|c| c.slug() == slug)
@@ -122,6 +128,7 @@ impl Category {
             Self::Politics => "Politics and elections",
             Self::InternationalRelations => "International relations",
             Self::HealthAndEnvironment => "Health and environment",
+            Self::ScienceAndTechnology => "Science and technology",
         }
     }
 
@@ -308,6 +315,11 @@ fn template(s: &str) -> (usize, Option<&str>) {
 
 /// A heading line: `'''Armed conflicts and attacks'''` or, on older pages,
 /// `;Armed conflicts and attacks`.
+///
+/// Editors sometimes drop the closing quotes (2026-12-20:
+/// `'''Disasters and accidents`). A non-bullet line that opens bold and has
+/// no other quote run is still a heading; read otherwise, its items would
+/// inherit the heading before it and be filed (or dropped) under that.
 fn heading_of(line: &str) -> Option<String> {
     if let Some(rest) = line.strip_prefix(';') {
         return Some(clean(rest).text);
@@ -315,7 +327,8 @@ fn heading_of(line: &str) -> Option<String> {
     if line.len() >= 6 && line.starts_with("'''") && line.ends_with("'''") {
         return Some(clean(line).text);
     }
-    None
+    let unclosed = line.strip_prefix("'''")?;
+    (!unclosed.trim().is_empty() && !unclosed.contains("''")).then(|| clean(line).text)
 }
 
 /// A topic bullet holds only internal links and separators, e.g.
@@ -549,6 +562,9 @@ pub fn normalize_item(
     let mut urls: Vec<String> = sources.iter().map(|(u, _)| u.clone()).collect();
     urls.push(page_url(day));
     let mut themes = vec![THEME.to_owned(), category.slug().to_owned()];
+    if category == Category::ScienceAndTechnology {
+        themes.push(core_types::SCIENCE_TECH_TOPIC.to_owned());
+    }
     themes.extend(topics.iter().map(|t| bounded(t, THEME_MAX_CHARS)));
 
     let ev = GeoTemporalEvent {
@@ -833,6 +849,59 @@ mod tests {
         let b = bounded(&long, HEADLINE_MAX_CHARS);
         assert_eq!(b.chars().count(), HEADLINE_MAX_CHARS);
         assert!(b.ends_with('…'));
+    }
+
+    /// The 2026-12-21 page's one Science and technology item: kept, placed at
+    /// country precision like any other, and marked as science & tech so it
+    /// stays out of every event count.
+    #[test]
+    fn science_and_technology_items_are_kept_and_marked() {
+        let text = "'''Science and technology'''\n\
+*[[SpaceX Starship]] launches [[Starship flight 16|Flight 16]] from the [[Boca Chica, Texas|Boca Chica]] [[spaceport]] in [[Texas]], United States, and successfully recovers the [[Booster (rocketry)|booster]] by propulsive landing tower catch, with a planned Starship catch the following day. [https://www.space.com/space-exploration/launches-spacecraft/spacex-starship-flight-16-super-heavy-catch-starlink-satellites (Space.com)]\n";
+        let items = parse_day(day(), text);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["category"], "science_and_technology");
+        let ev = normalize_item(&items[0], &matcher()).unwrap().expect("placed");
+        assert_eq!(ev.country_iso, "USA");
+        assert_eq!(ev.family, SignalFamily::RecordedEvent);
+        assert_eq!(ev.kind, EventKind::Other);
+        assert_eq!(ev.location_precision, LocationPrecision::Country);
+        assert!(core_types::is_science_tech(&ev.themes), "{:?}", ev.themes);
+        // Other categories never carry the marker.
+        assert_eq!(items_marked(&parse_day(day(), SAMPLE)), 0);
+    }
+
+    fn items_marked(items: &[Value]) -> usize {
+        let m = matcher();
+        items
+            .iter()
+            .filter_map(|i| normalize_item(i, &m).unwrap())
+            .filter(|e| core_types::is_science_tech(&e.themes))
+            .count()
+    }
+
+    /// The 2026-12-20 page, as published: the disasters heading lost its
+    /// closing quotes, and its items used to land under "Arts and culture"
+    /// (a dropped heading), so all three were lost.
+    #[test]
+    fn an_unclosed_bold_heading_still_starts_its_section() {
+        let text = "'''Arts and culture'''\n\
+*[[Censorship in Iran]]\n\
+**[[Iran]] bans the sale of a video game. [https://www.cnn.com/x (CNN)]\n\
+\n\
+'''Disasters and accidents\n\
+*Nine people are killed and a firefighter is injured in a fire at a warehouse in [[Surat]], [[Gujarat]], [[India]]. [https://www.tribuneindia.com/news/india/9-dead-after-fire-breaks-out-at-furniture-warehouse-in-gujarats-surat/ (''The Tribune'')]\n";
+        let items = parse_day(day(), text);
+        assert_eq!(items.len(), 1, "{items:#?}");
+        assert_eq!(items[0]["category"], "disasters");
+        assert!(items[0]["text"].as_str().unwrap().contains("Surat"));
+        assert_eq!(
+            heading_of("'''Disasters and accidents").as_deref(),
+            Some("Disasters and accidents")
+        );
+        // Bold that closes mid-line is prose, not a heading.
+        assert_eq!(heading_of("'''Bold''' and then text"), None);
+        assert_eq!(heading_of("'''"), None);
     }
 
     #[test]

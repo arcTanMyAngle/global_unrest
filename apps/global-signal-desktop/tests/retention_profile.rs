@@ -173,7 +173,7 @@ fn measure(
     });
     let (points, q_points) = time(|| {
         store
-            .query_points(extent, None, None, 0.0, false)
+            .query_points(extent, None, None, 0.0, false, true)
             .wait()
             .unwrap()
     });

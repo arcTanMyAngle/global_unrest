@@ -703,8 +703,8 @@ impl MapView {
         }
         let lines: Vec<(String, Color32)> = vec![
             (
-                format!("{} · {} · {}", row.family.label(), row.kind.label(), when),
-                self.style.marker_color(row.kind),
+                format!("{} · {}", point_title(row), when),
+                self.style.point_color(row.kind, row.science_tech),
             ),
             (truncate(title, 60), Color32::from_rgb(220, 224, 232)),
             (
@@ -726,7 +726,7 @@ impl MapView {
             painter,
             rect,
             at,
-            Stroke::new(1.0, self.style.marker_color(row.kind)),
+            Stroke::new(1.0, self.style.point_color(row.kind, row.science_tech)),
             &lines,
         );
     }
@@ -826,6 +826,17 @@ fn focus_bands(rect: Rect, focus: Rect) -> [Rect; 4] {
 
 pub fn wrap_lon(lon: f64) -> f64 {
     (lon + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// What a marker is, as its tooltip and popover name it: "Media attention ·
+/// News attention", or for a science & tech record "Science & tech news ·"
+/// and its family, never the civic kind it is stored under.
+pub(crate) fn point_title(row: &EventPoint) -> String {
+    if row.science_tech {
+        format!("Science & tech news \u{b7} {}", row.family.label())
+    } else {
+        format!("{} \u{b7} {}", row.family.label(), row.kind.label())
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {

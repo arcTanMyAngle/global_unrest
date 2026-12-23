@@ -231,6 +231,13 @@ pub fn score_buckets(events: &[ScoreEvent]) -> ScoredBuckets {
         if ev.h3_cell == core_types::UNLOCATED_H3_CELL {
             continue;
         }
+        // Science & tech news is its own lane, shown as markers and
+        // headlines only: it never heats a cell, moves a baseline or counts
+        // in a family table (CLAUDE.md rule 1). Storage filters it in SQL
+        // too; this keeps in-memory callers honest.
+        if core_types::is_science_tech(&ev.themes) {
+            continue;
+        }
         let bucket_start = bucket_start_epoch(ev.ts_epoch_s);
         let a = map.entry((ev.h3_cell, bucket_start)).or_default();
         let age = (bucket_start + BUCKET_SECS - ev.ts_epoch_s) as f64;
@@ -827,6 +834,26 @@ mod tests {
             themes: vec![],
             outlet_domains: vec![],
         }
+    }
+
+    #[test]
+    fn science_tech_rows_never_enter_scoring() {
+        let science = |kind: EventKind| ScoreEvent {
+            themes: vec!["education".into(), core_types::SCIENCE_TECH_TOPIC.into()],
+            outlet_domains: vec!["space.example".into()],
+            ..score_ev(kind, 5, 7_200)
+        };
+        let alone = score_buckets(&[science(EventKind::NewsAttention), science(EventKind::Other)]);
+        assert!(alone.buckets.is_empty());
+        assert!(alone.family_buckets.is_empty());
+        assert!(alone.baselines.is_empty());
+        // Beside a civic row, the bucket is exactly the civic row's.
+        let civic = score_ev(EventKind::NewsAttention, 5, 7_200);
+        let with = score_buckets(&[civic.clone(), science(EventKind::NewsAttention)]);
+        let without = score_buckets(&[civic]);
+        assert_eq!(with.buckets, without.buckets);
+        assert_eq!(with.buckets[0].attention_count, 1);
+        assert_eq!(with.buckets[0].distinct_outlets, 0);
     }
 
     #[test]

@@ -173,6 +173,11 @@ impl App {
                     section_header(ui, "Not events");
                     changed |= kind_toggle(ui, &mut self.filters.attention_markers, style.marker_attention, "News attention",
                         "Places in the news right now (GDELT). Coverage, not a report that something happened.");
+                    changed |= kind_toggle(ui, &mut self.filters.science_markers, style.marker_science, "Science & tech news",
+                        "Science, space, AI and computing stories naming a place (GDELT titles and \
+                         organisations, Wikipedia Science and technology). Shown only as these markers \
+                         and a Science & tech headline group: never in the heatmap, spikes, counts or \
+                         Daily Events.");
                     changed |= kind_toggle(ui, &mut self.filters.chatter_markers, style.marker_chatter, "Social chatter",
                         "Aggregate social rollups: how many posts mentioned a place, with no author, \
                          text, or post behind them. Volume only - never coverage, never a report that \

@@ -21,6 +21,7 @@ pub mod country;
 pub mod doc;
 pub mod events;
 pub mod gkg;
+pub mod gkg_science;
 pub mod gkg_themes;
 pub mod mentions;
 pub mod sched;

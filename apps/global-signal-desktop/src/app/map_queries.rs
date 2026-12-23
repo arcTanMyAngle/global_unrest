@@ -114,6 +114,7 @@ impl App {
         let themes = now.themes != before.themes;
         let points = themes
             || now.kinds_for_query() != before.kinds_for_query()
+            || now.science_markers != before.science_markers
             || now.video_only != before.video_only;
         let confidence = now.min_confidence != before.min_confidence;
         let metric = now.heat_metric != before.heat_metric;
@@ -163,6 +164,7 @@ impl App {
                 themes,
                 self.filters.min_confidence,
                 self.filters.video_only,
+                self.filters.science_markers,
             );
             self.map_queries.points.fired(window, reply);
         }

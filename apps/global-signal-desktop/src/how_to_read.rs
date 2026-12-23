@@ -43,9 +43,9 @@ struct Para {
 
 const PAGES: [&str; 3] = ["Welcome", "Reading the map", "What it can't tell you"];
 
-/// The four kinds of evidence, each with its own swatch. Kept apart on the
+/// The five kinds of evidence, each with its own swatch. Kept apart on the
 /// map and in every score; this is the first thing a person should learn.
-const KINDS: [Para; 4] = [
+const KINDS: [Para; 5] = [
     Para {
         lead: "News attention. ",
         text: "How much coverage a place is getting right now.",
@@ -61,6 +61,11 @@ const KINDS: [Para; 4] = [
     Para {
         lead: "Social chatter, counted. ",
         text: "How many public posts mention a place, never the posts themselves.",
+    },
+    Para {
+        lead: "Science & tech news. ",
+        text: "Science, space, AI and computing stories that name a place. Pink \
+               markers and their own headlines only, never in the heat or any count.",
     },
 ];
 
@@ -263,7 +268,7 @@ fn welcome(ui: &mut Ui) {
         .color(TEXT_DIM),
     );
     ui.add_space(10.0);
-    ui.label(RichText::new("Four kinds of signal, always kept separate").strong());
+    ui.label(RichText::new("Five kinds of signal, always kept separate").strong());
     ui.add_space(4.0);
     for (i, kind) in KINDS.iter().enumerate() {
         card(ui, |ui| {
@@ -314,7 +319,8 @@ fn kind_swatch(ui: &mut Ui, i: usize, style: &MapStyle) {
         0 => crate::style::region_swatch(ui, renderer::heat_color(0.7)),
         1 => crate::style::glyph_swatch(ui, MarkerGlyph::Pentagon, style.marker_conflict),
         2 => crate::style::alert_swatch(ui, renderer::alert_color(0.9), style.alert_outline),
-        _ => crate::style::glyph_swatch(ui, MarkerGlyph::TriangleUp, style.marker_chatter),
+        3 => crate::style::glyph_swatch(ui, MarkerGlyph::TriangleUp, style.marker_chatter),
+        _ => crate::style::glyph_swatch(ui, MarkerGlyph::Diamond, style.marker_science),
     };
 }
 

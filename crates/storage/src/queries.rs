@@ -10,7 +10,9 @@ use core_types::{
 use duckdb::{Connection, params};
 
 use crate::actor::{u64_from_db, u64_to_db};
-use crate::briefing::{COUNTED_KEY, NOT_PUBLISHER_ORIGIN, PlaceScope};
+use crate::briefing::{
+    COUNTED_KEY, IS_SCIENCE_TECH, NOT_PUBLISHER_ORIGIN, NOT_SCIENCE_TECH, PlaceScope,
+};
 use crate::ingest::read_theme_score_events;
 use crate::mentions::OUTLETS_EXPR;
 use crate::types::{
@@ -111,16 +113,18 @@ pub(crate) fn do_theme_vocab(conn: &Connection) -> Result<Vec<(String, u32)>, St
 /// Full-extent `(bucket_start, kind) -> count`, aggregated directly against
 /// `events` (no `region_buckets` roll-up exists for this — it's per-cell).
 /// Modulo, not integer division, floors each timestamp to its bucket start,
-/// so this doesn't depend on DuckDB's integer/float division rules.
+/// so this doesn't depend on DuckDB's integer/float division rules. Science &
+/// tech news rows are not counted: they are no family's volume.
 pub(crate) fn do_timeline_histogram(
     conn: &Connection,
 ) -> Result<Vec<TimelineHistogramPoint>, StorageError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT ts_epoch_s - (ts_epoch_s % ?) AS bucket_start, family, kind, COUNT(*) AS cnt
          FROM events
+         WHERE {NOT_SCIENCE_TECH}
          GROUP BY 1, 2, 3
-         ORDER BY 1",
-    )?;
+         ORDER BY 1"
+    ))?;
     let rows = stmt.query_map(params![core_types::BUCKET_SECS], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -243,6 +247,9 @@ pub(crate) fn parse_source(s: &str) -> Result<SourceId, StorageError> {
 /// `LIMIT`, so a window crowded with one kind can no longer push the kinds
 /// actually asked for past the cap, and filtered-out rows never leave
 /// DuckDB. The `themes` column is read only when filtering by it.
+///
+/// Science & tech news rows answer to `science` alone, whatever their kind:
+/// they are their own toggle, never "News attention" or "Other events".
 pub(crate) fn do_query_points(
     conn: &Connection,
     window: EpochWindow,
@@ -250,14 +257,16 @@ pub(crate) fn do_query_points(
     themes: Option<&[String]>,
     min_confidence: f32,
     video_only: bool,
+    science: bool,
 ) -> Result<Vec<EventPoint>, StorageError> {
-    if kinds.is_some_and(|k| k.is_empty()) || themes.is_some_and(|t| t.is_empty()) {
+    let no_kinds = kinds.is_some_and(|k| k.is_empty());
+    if (no_kinds && !science) || themes.is_some_and(|t| t.is_empty()) {
         return Ok(Vec::new());
     }
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT id, lat, lon, family, kind, location_role, location_precision,
                 location_confidence, ts_epoch_s, volume_count, headline, severity,
-                source, urls, outlet_domains",
+                source, urls, outlet_domains, {IS_SCIENCE_TECH}"
     );
     if themes.is_some() {
         sql.push_str(", themes");
@@ -273,16 +282,25 @@ pub(crate) fn do_query_points(
         Box::new(window.1),
         Box::new(min_confidence),
     ];
-    if let Some(kinds) = kinds {
+    // Civic rows by kind; science rows by their own toggle.
+    let civic = match kinds {
+        Some([]) => "FALSE".to_owned(),
+        Some(kinds) => {
+            args.extend(
+                kinds
+                    .iter()
+                    .map(|k| Box::new(k.as_str()) as Box<dyn duckdb::ToSql>),
+            );
+            format!("kind IN ({})", vec!["?"; kinds.len()].join(", "))
+        }
+        None => "TRUE".to_owned(),
+    };
+    if science {
         sql.push_str(&format!(
-            " AND kind IN ({})",
-            vec!["?"; kinds.len()].join(", ")
+            " AND (({NOT_SCIENCE_TECH} AND {civic}) OR {IS_SCIENCE_TECH})"
         ));
-        args.extend(
-            kinds
-                .iter()
-                .map(|k| Box::new(k.as_str()) as Box<dyn duckdb::ToSql>),
-        );
+    } else {
+        sql.push_str(&format!(" AND {NOT_SCIENCE_TECH} AND {civic}"));
     }
     if let Some(themes) = themes {
         let (clause, patterns) = crate::ingest::theme_like_filter(themes);
@@ -319,8 +337,9 @@ pub(crate) fn do_query_points(
                     r.get::<_, String>(12)?,
                     r.get::<_, String>(13)?,
                     r.get::<_, String>(14)?,
+                    r.get::<_, bool>(15)?,
                     if with_themes {
-                        Some(r.get::<_, String>(15)?)
+                        Some(r.get::<_, String>(16)?)
                     } else {
                         None
                     },
@@ -332,7 +351,7 @@ pub(crate) fn do_query_points(
     for row in rows {
         let (
             (id, lat, lon, family, kind, role, precision, confidence),
-            (ts, volume, headline, severity, source_s, urls_s, outlet_s, themes_s),
+            (ts, volume, headline, severity, source_s, urls_s, outlet_s, science_tech, themes_s),
         ) = row?;
         if let (Some(filter), Some(themes_s)) = (themes, themes_s) {
             // The LIKE pre-filter can over-match; the decoded list decides.
@@ -363,6 +382,7 @@ pub(crate) fn do_query_points(
             severity,
             source: parse_source(&source_s)?,
             has_video,
+            science_tech,
         });
     }
     Ok(out)
@@ -406,7 +426,8 @@ pub(crate) fn do_region_events(
     // accidentally opt out of it. See docs/SIGNAL_MODEL.md.
     let where_ = format!(
         "WHERE {} AND ts_epoch_s >= ? AND ts_epoch_s < ?
-           AND family IN ('recorded_event', 'official_alert') AND {NOT_PUBLISHER_ORIGIN}",
+           AND family IN ('recorded_event', 'official_alert') AND {NOT_PUBLISHER_ORIGIN}
+           AND {NOT_SCIENCE_TECH}",
         place.events_predicate()
     );
     let cell = place.param();
@@ -508,6 +529,7 @@ pub(crate) fn do_region_detail(
                     MAX(volume_count) AS v
              FROM events
              WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+               AND {NOT_SCIENCE_TECH}
              GROUP BY family, kind, k
          )
          GROUP BY family, kind
@@ -545,7 +567,7 @@ pub(crate) fn do_region_detail(
     let mut stmt = conn.prepare(&format!(
         "SELECT source, family, kind, themes, headline, outlet_domains, urls,
                 location_confidence, location_precision, volume_count,
-                ts_epoch_s, location_role, admin1
+                ts_epoch_s, location_role, admin1, {IS_SCIENCE_TECH}
          FROM events
          WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
          ORDER BY ts_epoch_s DESC, id DESC
@@ -568,6 +590,7 @@ pub(crate) fn do_region_detail(
                 r.get::<_, i64>(10)?,
                 r.get::<_, String>(11)?,
                 r.get::<_, Option<String>>(12)?,
+                r.get::<_, bool>(13)?,
             ))
         },
     )?;
@@ -577,8 +600,10 @@ pub(crate) fn do_region_detail(
     let mut seen_urls: HashSet<String> = HashSet::new();
     // GKG writes one row per map cell an article names, so a country's rows
     // repeat an article once per cell; list each article once per family.
-    let mut seen_headlines: HashSet<(SignalFamily, String)> = HashSet::new();
-    let mut per_family: std::collections::HashMap<SignalFamily, usize> =
+    let mut seen_headlines: HashSet<(SignalFamily, bool, String)> = HashSet::new();
+    // Keyed by (family, science & tech): science headlines are their own
+    // group with their own cap, so they never crowd out a family's.
+    let mut per_family: std::collections::HashMap<(SignalFamily, bool), usize> =
         std::collections::HashMap::new();
     let mut conf_sum = 0.0f64;
     let mut n_rows = 0u32;
@@ -599,6 +624,7 @@ pub(crate) fn do_region_detail(
             ts,
             role_s,
             admin1,
+            science_tech,
         ) = row?;
         let source = parse_source(&source_s)?;
         let family = parse_family(&family_s)?;
@@ -608,7 +634,10 @@ pub(crate) fn do_region_detail(
         let domains: Vec<String> = serde_json::from_str(&domains_s).unwrap_or_default();
         let urls: Vec<String> = serde_json::from_str(&urls_s).unwrap_or_default();
 
-        n_coarse += u32::from(!precision.renders_as_point());
+        // A science & tech row is shown only as a headline in its own group:
+        // it adds to no count, theme tally, outlet set or source list here.
+        if !science_tech {
+            n_coarse += u32::from(!precision.renders_as_point());
         for theme in themes {
             *theme_counts.entry(theme).or_insert(0) += 1;
         }
@@ -636,13 +665,18 @@ pub(crate) fn do_region_detail(
                 });
             }
         }
+        }
 
         // Newest first, capped per family so a flood of one family cannot
         // push another family's headlines out of the drill-down.
-        let taken = per_family.entry(family).or_insert(0);
+        let taken = per_family.entry((family, science_tech)).or_insert(0);
         if let Some(headline) = headline
             && *taken < MAX_HEADLINES_PER_FAMILY
-            && seen_headlines.insert((family, urls.first().unwrap_or(&headline).clone()))
+            && seen_headlines.insert((
+                family,
+                science_tech,
+                urls.first().unwrap_or(&headline).clone(),
+            ))
         {
             *taken += 1;
             detail.headlines.push(HeadlineRow {
@@ -658,6 +692,7 @@ pub(crate) fn do_region_detail(
                 location_role: parse_role(&role_s)?,
                 admin1: admin1.filter(|a| !a.trim().is_empty()),
                 volume_count: volume.clamp(0, i64::from(u32::MAX)) as u32,
+                science_tech,
             });
         }
     }
@@ -933,21 +968,21 @@ mod tests {
 
         // Precision contract: country-precision rows never come back as points.
         let all = store
-            .query_points(window, None, None, 0.0, false)
+            .query_points(window, None, None, 0.0, false, true)
             .wait()
             .unwrap();
         assert_eq!(all.len(), 3);
 
         // Confidence floor.
         let confident = store
-            .query_points(window, None, None, 0.5, false)
+            .query_points(window, None, None, 0.5, false, true)
             .wait()
             .unwrap();
         assert_eq!(confident.len(), 2);
 
         // Kind filter.
         let protests = store
-            .query_points(window, Some(vec![EventKind::Protest]), None, 0.0, false)
+            .query_points(window, Some(vec![EventKind::Protest]), None, 0.0, false, true)
             .wait()
             .unwrap();
         assert_eq!(protests.len(), 2);
@@ -981,7 +1016,7 @@ mod tests {
 
         // No point: only the city-precision record comes back.
         let points = store
-            .query_points(window, None, None, 0.0, false)
+            .query_points(window, None, None, 0.0, false, true)
             .wait()
             .unwrap();
         assert_eq!(points.len(), 1);
@@ -1063,7 +1098,7 @@ mod tests {
         let window = (day, day + 86_400);
 
         let all = store
-            .query_points(window, None, None, 0.0, false)
+            .query_points(window, None, None, 0.0, false, true)
             .wait()
             .unwrap();
         assert_eq!(all.len(), 2);
@@ -1075,7 +1110,7 @@ mod tests {
         assert_eq!(plain_row.source, SourceId::Fixtures);
 
         let video_only = store
-            .query_points(window, None, None, 0.0, true)
+            .query_points(window, None, None, 0.0, true, true)
             .wait()
             .unwrap();
         assert_eq!(video_only.len(), 1);
@@ -1189,7 +1224,7 @@ mod tests {
         let window = (day, day + 86_400);
         let kinds = |k: Vec<EventKind>, themes: Option<Vec<String>>| {
             let mut got: Vec<EventKind> = store
-                .query_points(window, Some(k), themes, 0.0, false)
+                .query_points(window, Some(k), themes, 0.0, false, true)
                 .wait()
                 .unwrap()
                 .into_iter()
@@ -1255,7 +1290,7 @@ mod tests {
 
         // Theme-filtered points: both protest events match "labor".
         let points = store
-            .query_points(window, None, Some(vec!["labor".into()]), 0.0, false)
+            .query_points(window, None, Some(vec!["labor".into()]), 0.0, false, true)
             .wait()
             .unwrap();
         assert_eq!(points.len(), 2);
@@ -1551,5 +1586,115 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Mark a sample event as science & tech news.
+    fn science(mut e: GeoTemporalEvent) -> GeoTemporalEvent {
+        e.themes.push(core_types::SCIENCE_TECH_TOPIC.into());
+        e.headline = Some(format!("[synthetic] science {}", e.source_event_id));
+        e.outlet_domains = vec!["space.example".into()];
+        e
+    }
+
+    #[test]
+    fn science_predicates_match_the_stored_json() {
+        let json = serde_json::to_string(core_types::SCIENCE_TECH_TOPIC).unwrap();
+        assert_eq!(NOT_SCIENCE_TECH, format!("NOT contains(themes, '{json}')"));
+        assert_eq!(IS_SCIENCE_TECH, format!("contains(themes, '{json}')"));
+    }
+
+    /// Science & tech rows reach the map only as their own markers and the
+    /// drill-down only as their own headline group: every aggregate reads
+    /// as if they were not stored (CLAUDE.md rule 1).
+    #[test]
+    fn science_tech_rows_stay_out_of_every_aggregate() {
+        let day = Utc
+            .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp();
+        let window = (day, day + 86_400);
+        let civic = vec![
+            sample_event(1, EventKind::NewsAttention, 2, 400),
+            sample_event(2, EventKind::Protest, 3, 400),
+        ];
+        let sci = vec![
+            science(sample_event(3, EventKind::NewsAttention, 2, 400)),
+            science(sample_event(4, EventKind::NewsAttention, 4, 400)),
+            science(sample_event(5, EventKind::Other, 5, 400)),
+        ];
+        let both = open_mem();
+        both.ingest(civic.iter().chain(&sci).cloned().collect(), vec![])
+            .wait()
+            .unwrap();
+        let civic_only = open_mem();
+        civic_only.ingest(civic.clone(), vec![]).wait().unwrap();
+
+        // Heat, spikes and family tables: identical to the civic-only store.
+        let buckets = |s: &StorageHandle| s.query_buckets(window, None).wait().unwrap();
+        assert_eq!(buckets(&both), buckets(&civic_only));
+        let themed = |s: &StorageHandle| {
+            s.query_buckets(window, Some(vec!["labor".into()]))
+                .wait()
+                .unwrap()
+        };
+        assert_eq!(themed(&both), themed(&civic_only));
+        let hist = |s: &StorageHandle| {
+            s.timeline_histogram()
+                .wait()
+                .unwrap()
+                .iter()
+                .map(|p| (p.bucket_start, p.family, p.kind, p.count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hist(&both), hist(&civic_only));
+        let place = PlaceScope::Cell(400);
+        let brief = |s: &StorageHandle| s.place_briefing(place.clone(), window).wait().unwrap();
+        assert_eq!(brief(&both), brief(&civic_only));
+        let fam = |s: &StorageHandle| s.family_history(place.clone(), day + 86_400).wait().unwrap();
+        assert_eq!(fam(&both), fam(&civic_only));
+        let ledger = |s: &StorageHandle| s.region_events(400u64, window, 0, 50).wait().unwrap().total;
+        assert_eq!(ledger(&both), ledger(&civic_only));
+        let key = daily_digest::DayKey::parse(DIGEST_DAY).unwrap();
+        let facts = |s: &StorageHandle| daily_digest::render_facts(&s.digest_facts(key).wait().unwrap());
+        assert_eq!(facts(&both), facts(&civic_only));
+        let days = |s: &StorageHandle| {
+            s.digest_days(10)
+                .wait()
+                .unwrap()
+                .iter()
+                .map(|d| (d.attention_records, d.event_records))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(days(&both), days(&civic_only));
+
+        // The drill-down: civic totals unchanged, science in its own group.
+        let detail = both.region_detail(400u64, window).wait().unwrap();
+        let plain = civic_only.region_detail(400u64, window).wait().unwrap();
+        assert_eq!(detail.counts_by_kind, plain.counts_by_kind);
+        assert_eq!(detail.total_articles, plain.total_articles);
+        assert_eq!(detail.distinct_outlets, plain.distinct_outlets);
+        assert_eq!(detail.top_themes, plain.top_themes);
+        assert!(!detail.truncated);
+        let sci_heads: Vec<_> = detail.headlines.iter().filter(|h| h.science_tech).collect();
+        assert_eq!(sci_heads.len(), 3);
+        assert_eq!(
+            detail.headlines.iter().filter(|h| !h.science_tech).count(),
+            plain.headlines.len()
+        );
+
+        // Markers: science answers to its own toggle, whatever the kinds.
+        let points = |kinds: Option<Vec<EventKind>>, science: bool| {
+            both.query_points(window, kinds, None, 0.0, false, science)
+                .wait()
+                .unwrap()
+        };
+        let on = points(Some(vec![EventKind::Protest]), true);
+        assert_eq!(on.iter().filter(|p| p.science_tech).count(), 3);
+        assert_eq!(on.iter().filter(|p| !p.science_tech).count(), 1);
+        assert!(points(Some(vec![EventKind::NewsAttention]), false).iter().all(|p| !p.science_tech));
+        assert_eq!(points(Some(vec![EventKind::NewsAttention]), false).len(), 1);
+        assert_eq!(points(Some(vec![]), true).len(), 3);
+        assert!(points(Some(vec![]), false).is_empty());
+        assert_eq!(points(None, true).len(), 5);
     }
 }

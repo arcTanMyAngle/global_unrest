@@ -6,6 +6,9 @@
 //! number here belongs to exactly one family and is in that family's own unit,
 //! and nothing sums across them.
 //!
+//! Science & tech news rows ([`NOT_SCIENCE_TECH`]) are left out of every
+//! count here too; they reach a place only as their own headline group.
+//!
 //! `PublisherOrigin` rows are left out everywhere. Their `country_iso` names
 //! the outlet's home country, not the story's, so counting them would credit
 //! a country with coverage written about somewhere else. The briefing reports
@@ -22,6 +25,15 @@ use crate::types::{EpochWindow, StorageError};
 /// SQL guard every place-scoped read adds: publisher-origin rows say where an
 /// outlet is, not where its story is.
 pub(crate) const NOT_PUBLISHER_ORIGIN: &str = "location_role <> 'publisher_origin'";
+
+/// SQL guard every aggregate adds: a science & tech news row
+/// ([`core_types::SCIENCE_TECH_TOPIC`], matched on its JSON encoding in the
+/// `themes` array) is shown as its own markers and headlines, never counted
+/// as attention or as an event (CLAUDE.md rule 1).
+pub(crate) const NOT_SCIENCE_TECH: &str = "NOT contains(themes, '\"topic:science_tech\"')";
+
+/// The same test, as a selected boolean column.
+pub(crate) const IS_SCIENCE_TECH: &str = "contains(themes, '\"topic:science_tech\"')";
 
 /// What one counted thing is. GDELT GKG writes one media-attention row per
 /// place an article names, so several rows, even in one hex, can be the same
@@ -237,6 +249,7 @@ pub(crate) fn do_place_briefing(
                     MAX(volume_count) AS v, MAX(ts_epoch_s) AS latest
              FROM events
              WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
+               AND {NOT_SCIENCE_TECH}
              GROUP BY family, source, k
          )
          GROUP BY family, source
@@ -298,7 +311,7 @@ pub(crate) fn do_place_briefing(
     let mut stmt = conn.prepare(&format!(
         "SELECT admin1, COUNT(*) FROM events
          WHERE {pred} AND ts_epoch_s >= ? AND ts_epoch_s < ? AND {NOT_PUBLISHER_ORIGIN}
-           AND admin1 IS NOT NULL AND admin1 <> ''
+           AND {NOT_SCIENCE_TECH} AND admin1 IS NOT NULL AND admin1 <> ''
          GROUP BY admin1
          ORDER BY COUNT(*) DESC, admin1
          LIMIT ?"

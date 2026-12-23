@@ -440,6 +440,7 @@ impl App {
                         None,
                         self.filters.min_confidence,
                         self.filters.video_only,
+                        self.filters.science_markers,
                     )
                     .wait()
                     .map_or(0, |p| p.len());

@@ -208,6 +208,7 @@ impl App {
                 }),
                 glyph: renderer::MarkerGlyph::for_source(p.source),
                 source_index: i,
+                science_tech: p.science_tech,
             })
             .collect();
         // Point markers are the sparsest layer on the map and the easiest to

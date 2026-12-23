@@ -6,8 +6,12 @@
 //! for why this replaces the GEO 2.0 aggregate (which no longer exists).
 //!
 //! Each row is one article. Only articles that pass the civic-attention gate
-//! in [`crate::gkg_themes`] (theme allowlist, recurrence, tone) are kept; the
-//! rest are skipped, not failed. A kept article becomes one
+//! in [`crate::gkg_themes`] (theme allowlist, recurrence, tone) are kept, or,
+//! failing that, the science & tech gate in [`crate::gkg_science`] (title
+//! keywords, organisations), whose rows also carry
+//! [`core_types::SCIENCE_TECH_TOPIC`] so no attention aggregate counts them.
+//! An article is one or the other, never both. The rest are skipped, not
+//! failed. A kept article becomes one
 //! [`EventKind::NewsAttention`] record with [`LocationRole::MentionedPlace`]
 //! per H3 cell it mentions, so attention shades the places a story is
 //! *about* rather than the outlet's country, and an article that names a city
@@ -30,7 +34,7 @@ use core_types::{
     SignalFamily, SourceId, event_id,
 };
 
-use crate::{country, events, gkg_themes};
+use crate::{country, events, gkg_science, gkg_themes};
 
 /// GKG 2.1 rows are tab-separated with 27 columns; these are the 0-based
 /// indices this module reads (from the GKG 2.1 codebook, checked against the
@@ -42,6 +46,8 @@ const COL_DOCUMENTIDENTIFIER: usize = 4;
 const COL_THEMES: usize = 7;
 const COL_V2ENHANCEDTHEMES: usize = 8;
 const COL_V2ENHANCEDLOCATIONS: usize = 10;
+/// `V1Organizations`: `;`-separated lowercase names, deduplicated by GDELT.
+const COL_V1ORGANIZATIONS: usize = 13;
 const COL_V15TONE: usize = 15;
 /// `V2ExtrasXML`, the last column. An earlier revision read index 23
 /// (`V2.1AllNames`), so live rows never yielded a headline.
@@ -112,8 +118,9 @@ pub fn window_url(window_start: i64) -> String {
 /// Normalize one GKG row into zero or more attention records.
 ///
 /// Returns one record per H3 cell the article mentions, or `Ok(vec![])` for
-/// a row that is skipped rather than failed: off-topic by the
-/// [`gkg_themes::admits`] gate (most rows), or with no usable locations
+/// a row that is skipped rather than failed: off-topic by both the
+/// [`gkg_themes::admits`] and [`gkg_science::admits`] gates (most rows), or
+/// with no usable locations
 /// (~21% of rows have no location field). `Err` is a genuinely malformed row.
 pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
     let cols: Vec<&str> = row.split('\t').collect();
@@ -133,10 +140,14 @@ pub fn normalize(row: &str) -> Result<Vec<GeoTemporalEvent>, NormalizeError> {
     let domain = get(COL_SOURCECOMMONNAME);
     let doc_url = get(COL_DOCUMENTIDENTIFIER);
     let headline = extract_page_title(get(COL_V2EXTRASXML));
-    let themes = document_themes(get(COL_THEMES));
+    let mut themes = document_themes(get(COL_THEMES));
     let tone = parse_tone(get(COL_V15TONE));
+    // Civic first, unchanged; the science gate sees only what it rejected.
     if !gkg_themes::admits(&themes, get(COL_V2ENHANCEDTHEMES), tone.map(|t| t.tone)) {
-        return Ok(Vec::new());
+        if !gkg_science::admits(headline.as_deref(), get(COL_V1ORGANIZATIONS)) {
+            return Ok(Vec::new());
+        }
+        themes.push(core_types::SCIENCE_TECH_TOPIC.to_owned());
     }
 
     let mentions = per_cell(parse_mentions(get(COL_V2ENHANCEDLOCATIONS)))?;
@@ -564,6 +575,73 @@ mod tests {
         assert_eq!(evs[0].location_precision, LocationPrecision::City);
         assert_eq!(evs[0].lat, 50.0);
         assert_eq!(evs[0].source_event_id, "20260819041500-3#0");
+    }
+
+    /// A live 2026-12-22 article the civic gate rejects (positive tone, no
+    /// civic theme): kept by the science gate as ordinary per-cell attention
+    /// rows that carry the science & tech marker.
+    fn science_fields(title: &'static str, orgs: &'static str) -> Vec<(usize, &'static str)> {
+        vec![
+            (COL_GKGRECORDID, "20261222210000-41"),
+            (COL_DATE, "20261222210000"),
+            (COL_SOURCECOMMONNAME, "wbir.com"),
+            (COL_DOCUMENTIDENTIFIER, "https://www.wbir.com/article/starship"),
+            (COL_THEMES, "TAX_FNCACT;WB_133_INFORMATION_AND_COMMUNICATION_TECHNOLOGIES"),
+            (COL_V2ENHANCEDTHEMES, "TAX_FNCACT,10;WB_133_INFORMATION_AND_COMMUNICATION_TECHNOLOGIES,90"),
+            (COL_V15TONE, "2.1,4.0,1.9,5.9,20.0,1.0,300"),
+            (COL_V1ORGANIZATIONS, orgs),
+            (
+                COL_V2ENHANCEDLOCATIONS,
+                "2#Texas, United States#US#USTX##31.106#-97.6475#TX#749;4#Cape Canaveral, Florida, United States#US#USFL#FL009#28.3922#-80.6077#294906#40",
+            ),
+            (COL_V2EXTRASXML, title),
+        ]
+    }
+
+    #[test]
+    fn a_science_article_becomes_marked_attention_rows() {
+        let evs = normalize(&row(&science_fields(
+            "<PAGE_TITLE>SpaceX scores its first double catch of Starship in Elon Musk&#x27;s drive for full rocket reusability</PAGE_TITLE>",
+            "kennedy space center;spacex",
+        )))
+        .unwrap();
+        assert_eq!(evs.len(), 2, "one row per cell, as civic");
+        for e in &evs {
+            assert_eq!(e.family, SignalFamily::MediaAttention);
+            assert_eq!(e.kind, EventKind::NewsAttention);
+            assert!(core_types::is_science_tech(&e.themes), "{:?}", e.themes);
+            assert_eq!(e.themes.last().unwrap(), core_types::SCIENCE_TECH_TOPIC);
+        }
+        assert_eq!(evs[1].location_precision, LocationPrecision::City);
+    }
+
+    #[test]
+    fn science_gate_rejects_rocket_fire_and_market_news() {
+        for (title, orgs) in [
+            ("<PAGE_TITLE>Rocket attack hits town as satellites track launchers</PAGE_TITLE>", ""),
+            (
+                "<PAGE_TITLE>Nvidia Stock Just Had Its Second-Best Day of 2026. Is the Worst Over?</PAGE_TITLE>",
+                "white house;nvidia",
+            ),
+            ("<PAGE_TITLE>76ers, Rockets want to right ship</PAGE_TITLE>", "houston rockets"),
+        ] {
+            assert!(normalize(&row(&science_fields(title, orgs))).unwrap().is_empty(), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_civic_article_is_never_also_science() {
+        // Passes the civic gate; its title would pass the science gate too.
+        let mut fields = article_fields();
+        fields.retain(|(i, _)| *i != COL_V2EXTRASXML);
+        fields.push((
+            COL_V2EXTRASXML,
+            "<PAGE_TITLE>Researchers warn floods will worsen as evacuations continue</PAGE_TITLE>",
+        ));
+        fields.push((COL_V2ENHANCEDLOCATIONS, "1#United States#US#US##39.5#-98.35#US#0"));
+        let evs = normalize(&row(&fields)).unwrap();
+        assert_eq!(evs.len(), 1);
+        assert!(!core_types::is_science_tech(&evs[0].themes));
     }
 
     #[test]

@@ -177,6 +177,18 @@ impl App {
             );
         }
 
+        Self::legend_row(
+            ui,
+            |ui| {
+                crate::style::glyph_swatch(ui, renderer::MarkerGlyph::Diamond, style.marker_science);
+            },
+            "Science & tech news",
+            Some(
+                "science, space, AI and computing stories; markers and headlines only, \
+                 never in heat, spikes or counts",
+            ),
+        );
+
         Self::legend_group(ui, "Marker shape — which feed reported it");
         for glyph in renderer::MarkerGlyph::ALL {
             Self::legend_row(

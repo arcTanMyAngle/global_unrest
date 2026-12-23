@@ -80,6 +80,10 @@ pub struct MapStyle {
     /// Aggregate chatter. Its own hue because it is its own family — never the
     /// attention violet (docs/SIGNAL_MODEL.md).
     pub marker_chatter: Color32,
+    /// Science & tech news (`core_types::SCIENCE_TECH_TOPIC`). Its own pink,
+    /// never the attention violet: it is shown beside civic attention, not
+    /// as part of it.
+    pub marker_science: Color32,
     /// Spike-halo ring color — near-white/achromatic so it reads as a
     /// system overlay ("this is anomalous"), distinct from the hued kind
     /// palette and the heat ramp.
@@ -119,6 +123,7 @@ impl Default for MapStyle {
             marker_attention: Color32::from_rgb(186, 130, 255),
             marker_alert: Color32::from_rgb(120, 208, 236),
             marker_chatter: Color32::from_rgb(104, 206, 168),
+            marker_science: Color32::from_rgb(240, 110, 210),
             halo_color: Color32::from_rgb(240, 240, 250),
             alert_alpha: 80,
             alert_outline: Color32::from_rgb(176, 232, 255),
@@ -142,6 +147,16 @@ impl MapStyle {
             // docs/SIGNAL_MODEL.md.
             Measurement => self.marker_other,
             Other => self.marker_other,
+        }
+    }
+
+    /// A point's fill: [`Self::marker_science`] for a science & tech news
+    /// record, its kind's colour otherwise.
+    pub fn point_color(&self, kind: core_types::EventKind, science_tech: bool) -> Color32 {
+        if science_tech {
+            self.marker_science
+        } else {
+            self.marker_color(kind)
         }
     }
 }

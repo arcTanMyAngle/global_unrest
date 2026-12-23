@@ -159,7 +159,7 @@ impl App {
         let Some(at) = self.map.project(row.lon, row.lat) else {
             return;
         };
-        let color = self.map.style.marker_color(row.kind);
+        let color = self.map.style.point_color(row.kind, row.science_tech);
         let mut close = false;
         let mut show_place = false;
         egui::Area::new(egui::Id::new("marker-popover"))
@@ -179,13 +179,9 @@ impl App {
                                 color,
                             );
                             ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    row.family.label(),
-                                    row.kind.label()
-                                ))
-                                .strong()
-                                .color(color),
+                                RichText::new(crate::map_view::point_title(&row))
+                                    .strong()
+                                    .color(color),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),

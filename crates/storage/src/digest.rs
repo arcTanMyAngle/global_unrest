@@ -8,6 +8,7 @@ use daily_digest::{
 };
 use duckdb::{Connection, params};
 
+use crate::briefing::NOT_SCIENCE_TECH;
 use crate::queries::parse_source;
 use crate::types::{
     DIGEST_FACTS_SCHEMA_VERSION, DigestDay, EpochWindow, MAX_DIGEST_OUTLET_ROWS, StorageError,
@@ -43,7 +44,9 @@ pub(crate) fn prune_stale_digests(conn: &Connection) -> Result<(), StorageError>
 // half. That predicate is the hard separation rule in SQL: a coverage
 // observation cannot reach the event totals and an event cannot reach the
 // coverage totals, whatever a caller or a prompt asks for. Both halves name
-// the families they want, so `chatter` and `measurement` reach neither.
+// the families they want, so `chatter` and `measurement` reach neither, and
+// both drop science & tech news rows (`NOT_SCIENCE_TECH`), which are neither
+// civic attention nor events.
 // ---------------------------------------------------------------------------
 
 /// Days with data, newest first, tagged with whether a digest is cached.
@@ -51,15 +54,16 @@ pub(crate) fn do_digest_days(
     conn: &Connection,
     limit: usize,
 ) -> Result<Vec<DigestDay>, StorageError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT strftime(to_timestamp(ts_epoch_s), '%Y-%m-%d') AS day,
                 count(*) FILTER (WHERE family = 'media_attention'),
                 count(*) FILTER (WHERE family IN ('recorded_event', 'official_alert'))
          FROM events
+         WHERE {NOT_SCIENCE_TECH}
          GROUP BY day
          ORDER BY day DESC
-         LIMIT ?",
-    )?;
+         LIMIT ?"
+    ))?;
     let rows = stmt.query_map(params![limit as i64], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -93,6 +97,16 @@ pub(crate) fn do_digest_days(
     Ok(out)
 }
 
+/// The attention half's rows in a day window. The science & tech clause is
+/// [`NOT_SCIENCE_TECH`] spelled out, because a `const` cannot be formatted.
+const ATTENTION_WHERE: &str = "WHERE ts_epoch_s >= ? AND ts_epoch_s < ?
+    AND family = 'media_attention' AND NOT contains(themes, '\"topic:science_tech\"')";
+
+/// The event half's rows in a day window, science & tech news excluded.
+const EVENTS_WHERE: &str = "WHERE ts_epoch_s >= ? AND ts_epoch_s < ?
+    AND family IN ('recorded_event', 'official_alert')
+    AND NOT contains(themes, '\"topic:science_tech\"')";
+
 /// Daily Events place lists name only rows with a place and a known country:
 /// an unlocated record, or a located one whose country is unknown, is still
 /// counted in the totals but is never listed as a place.
@@ -116,7 +130,7 @@ fn digest_attention(
     conn: &Connection,
     window: EpochWindow,
 ) -> Result<AttentionFacts, StorageError> {
-    const WHERE: &str = "WHERE ts_epoch_s >= ? AND ts_epoch_s < ? AND family = 'media_attention'";
+    const WHERE: &str = ATTENTION_WHERE;
 
     let (records, articles): (i64, i64) = conn.query_row(
         &format!("SELECT count(*), coalesce(sum(volume_count), 0) FROM events {WHERE}"),
@@ -222,8 +236,7 @@ fn digest_attention(
 }
 
 fn digest_events(conn: &Connection, window: EpochWindow) -> Result<EventFacts, StorageError> {
-    const WHERE: &str = "WHERE ts_epoch_s >= ? AND ts_epoch_s < ?
-                           AND family IN ('recorded_event', 'official_alert')";
+    const WHERE: &str = EVENTS_WHERE;
 
     let records: i64 = conn.query_row(
         &format!("SELECT count(*) FROM events {WHERE}"),

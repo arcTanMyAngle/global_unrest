@@ -70,6 +70,7 @@ enum Cmd {
         themes: Option<Vec<String>>,
         min_confidence: f32,
         video_only: bool,
+        science: bool,
         reply: mpsc::Sender<Result<Vec<EventPoint>, StorageError>>,
     },
     ThemeVocab {
@@ -404,6 +405,9 @@ impl StorageHandle {
         )
     }
 
+    /// City/exact points in a window. `kinds` filters civic rows; science &
+    /// tech news rows are included exactly when `science` is set, whatever
+    /// their kind.
     #[allow(clippy::too_many_arguments)]
     pub fn query_points(
         &self,
@@ -412,6 +416,7 @@ impl StorageHandle {
         themes: Option<Vec<String>>,
         min_confidence: f32,
         video_only: bool,
+        science: bool,
     ) -> Reply<Vec<EventPoint>> {
         let (reply, rx) = mpsc::channel();
         self.ask(
@@ -421,6 +426,7 @@ impl StorageHandle {
                 themes,
                 min_confidence,
                 video_only,
+                science,
                 reply,
             },
             rx,
@@ -755,6 +761,7 @@ fn actor_loop(
                 themes,
                 min_confidence,
                 video_only,
+                science,
                 reply,
             } => {
                 let _ = reply.send(do_query_points(
@@ -764,6 +771,7 @@ fn actor_loop(
                     themes.as_deref(),
                     min_confidence,
                     video_only,
+                    science,
                 ));
             }
             Cmd::ThemeVocab { reply } => {
@@ -1001,11 +1009,11 @@ mod tests {
         // replacing a pending query), around one write whose reply was also
         // dropped, then one read still wanted.
         drop(store.query_buckets(window, None));
-        drop(store.query_points(window, None, None, 0.0, false));
+        drop(store.query_points(window, None, None, 0.0, false, true));
         drop(store.alert_cells(window));
         drop(store.ingest(vec![sample_event(1, EventKind::Protest, 10, 0x1)], vec![]));
         drop(store.region_detail(0x1_u64, window));
-        let wanted = store.query_points(window, None, None, 0.0, false);
+        let wanted = store.query_points(window, None, None, 0.0, false, true);
         gate.send(()).unwrap();
 
         // The write ran even though nobody kept its reply; the wanted read
@@ -1089,7 +1097,7 @@ mod tests {
         let store = StorageHandle::open(Some(path), Box::new(|| {})).unwrap();
         let window = DayKey::parse(MIGRATION_DAY).unwrap().window();
         let points = store
-            .query_points(window, None, None, 0.0, false)
+            .query_points(window, None, None, 0.0, false, true)
             .wait()
             .unwrap();
         assert_eq!(points.len(), 7, "{points:?}");
@@ -1277,7 +1285,7 @@ mod tests {
         assert_eq!(first[0].combined_score, second[0].combined_score);
         assert_eq!(
             store
-                .query_points(window, None, None, 0.0, false)
+                .query_points(window, None, None, 0.0, false, true)
                 .wait()
                 .unwrap()
                 .len(),

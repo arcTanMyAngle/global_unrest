@@ -8,6 +8,7 @@ use core_types::{GeoTemporalEvent, IngestFailure, bucket_start_epoch};
 use duckdb::{Connection, params};
 
 use crate::actor::{u64_from_db, u64_to_db};
+use crate::briefing::NOT_SCIENCE_TECH;
 use crate::mentions::prune_orphan_mentions;
 use crate::queries::{parse_family, parse_kind, parse_precision, parse_role};
 use crate::types::{IngestReport, StorageError};
@@ -411,7 +412,10 @@ const SCORE_EVENT_COLS: &str =
      location_confidence, severity, location_precision, themes, outlet_domains,
      location_role";
 
-/// Read back the event columns that scoring consumes.
+/// Read back the event columns that scoring consumes, science & tech news
+/// rows excluded ([`NOT_SCIENCE_TECH`]): they never enter heat, spikes,
+/// baselines or the family tables. Every leg filters, the tail's per-cell
+/// minimum included, so a bounded read stays identical to a full one.
 ///
 /// `since = None` reads the whole table. `since = Some(t)` reads events at or
 /// after `t` **plus the oldest surviving event of every cell older than `t`**.
@@ -427,17 +431,19 @@ pub(crate) fn read_score_events_since(
     since: Option<i64>,
 ) -> Result<Vec<analytics::ScoreEvent>, StorageError> {
     let sql = match since {
-        None => format!("SELECT {SCORE_EVENT_COLS} FROM events"),
+        None => format!("SELECT {SCORE_EVENT_COLS} FROM events WHERE {NOT_SCIENCE_TECH}"),
         // Ties in the tail leg duplicate an old row, which is harmless: it
         // only doubles a count on a day no trailing window reads.
         Some(_) => format!(
-            "SELECT {SCORE_EVENT_COLS} FROM events WHERE ts_epoch_s >= ?
+            "SELECT {SCORE_EVENT_COLS} FROM events
+             WHERE ts_epoch_s >= ? AND {NOT_SCIENCE_TECH}
              UNION ALL
              SELECT {SCORE_EVENT_COLS} FROM events
              SEMI JOIN (
                  SELECT h3_cell AS c, min(ts_epoch_s) AS t
-                 FROM events WHERE ts_epoch_s < ? GROUP BY h3_cell
-             ) ON h3_cell = c AND ts_epoch_s = t"
+                 FROM events WHERE ts_epoch_s < ? AND {NOT_SCIENCE_TECH} GROUP BY h3_cell
+             ) ON h3_cell = c AND ts_epoch_s = t
+             WHERE {NOT_SCIENCE_TECH}"
         ),
     };
     let mut stmt = conn.prepare(&sql)?;
@@ -545,7 +551,8 @@ pub(crate) fn read_theme_score_events(
         return Ok(Vec::new());
     }
     let (clause, patterns) = theme_like_filter(themes);
-    let sql = format!("SELECT {SCORE_EVENT_COLS} FROM events WHERE {clause}");
+    let sql =
+        format!("SELECT {SCORE_EVENT_COLS} FROM events WHERE ({clause}) AND {NOT_SCIENCE_TECH}");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(duckdb::params_from_iter(patterns.iter()), score_row)?;
     let mut out = Vec::new();

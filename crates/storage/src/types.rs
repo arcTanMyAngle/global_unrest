@@ -85,6 +85,9 @@ pub struct EventPoint {
     pub source: SourceId,
     /// Any URL on this record classifies as video (`core_types::is_video_url`).
     pub has_video: bool,
+    /// A science & tech news record ([`core_types::SCIENCE_TECH_TOPIC`]):
+    /// drawn in its own colour under its own toggle, never as the kind's.
+    pub science_tech: bool,
 }
 
 /// One `(bucket, family, kind)` count from the full-extent timeline histogram
@@ -134,6 +137,9 @@ pub struct HeadlineRow {
     pub admin1: Option<String>,
     /// Volume in `family`'s own unit — see docs/SIGNAL_MODEL.md.
     pub volume_count: u32,
+    /// A science & tech news record: listed in its own "Science & tech"
+    /// group, never under its family.
+    pub science_tech: bool,
 }
 
 /// Real source links associated with one record in the selected region.

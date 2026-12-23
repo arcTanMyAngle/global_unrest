@@ -77,6 +77,12 @@ pub struct Filters {
     /// this toggle existed loadable.
     #[serde(default)]
     pub chatter_markers: bool,
+    /// Show science & tech news (`core_types::SCIENCE_TECH_TOPIC`) as its
+    /// own pink markers. Independent of the kind toggles: these rows are
+    /// never "News attention" or "Other events", and never in any heat or
+    /// count. On by default; `serde(default)` keeps older settings loadable.
+    #[serde(default = "default_true")]
+    pub science_markers: bool,
     pub min_confidence: f32,
     pub show_heatmap: bool,
     pub show_markers: bool,
@@ -129,6 +135,7 @@ impl Default for Filters {
             crime: true,
             attention_markers: false,
             chatter_markers: false,
+            science_markers: true,
             min_confidence: 0.0,
             show_heatmap: true,
             show_markers: true,

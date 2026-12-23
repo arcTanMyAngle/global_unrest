@@ -535,6 +535,18 @@ impl LocationPrecision {
     }
 }
 
+/// The theme that marks a science & technology news record (GDELT GKG
+/// science gate, Wikipedia "Science and technology"). Such rows are shown
+/// only as their own markers and headline group: storage and analytics keep
+/// them out of every aggregate (heat, spikes, family counts, Daily Events),
+/// so a science story never reads as civic attention (CLAUDE.md rule 1).
+pub const SCIENCE_TECH_TOPIC: &str = "topic:science_tech";
+
+/// Does this theme list carry [`SCIENCE_TECH_TOPIC`]?
+pub fn is_science_tech(themes: &[String]) -> bool {
+    themes.iter().any(|t| t == SCIENCE_TECH_TOPIC)
+}
+
 /// The single normalized record every source adapter produces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GeoTemporalEvent {
@@ -546,6 +558,7 @@ pub struct GeoTemporalEvent {
     pub family: SignalFamily,
     /// Within-family subtype. Must satisfy `family.permits(kind)`.
     pub kind: EventKind,
+    /// Source themes. May carry [`SCIENCE_TECH_TOPIC`].
     pub themes: Vec<String>,
     pub ts_utc: DateTime<Utc>,
     pub ingested_at: DateTime<Utc>,
