@@ -84,7 +84,7 @@ synthetic data.
 | Capability | Status | What it does |
 |---|---|---|
 | Map and analysis | Available | Heat modes for attention, events, source diversity, and attention-vs-unrest divergence; a six-hour timeline with replay, now-follow, and typed UTC ranges. |
-| Evidence inspection | Available | Per-region score components, source links and video candidates, source-shaped markers, legend, top movers, sparklines, and a paged event ledger. |
+| Evidence inspection | Available | Per-region score components, source links and video candidates, source-shaped markers, legend, top movers, sparklines, and a paged event ledger that shows how many outlets reported each GDELT event. |
 | NOAA alert layer | Available | A US NWS weather-alert overlay separated visually from unrest signals, with graticule, country labels, and an in-app reading guide. |
 | Terrain imagery | Optional, off by default | Static NASA GIBS shaded-relief tiles composited under the data layers. Orientation only — never a record layer. Downloads the map area you look at, session-only (no disk). |
 | GDELT | Live | CAMEO protest and violence event records, plus GKG story-location attention: the places conflict, protest, disaster, health-emergency, political-crisis, outage, crime and terror coverage names, filtered by theme and tone. GKG downloads ~470 MB/day; build without `gkg-live` to skip it. The DOC article feed, which knows only the publisher's country, is opt-in (`gdelt-doc-live`). Coverage is not confirmation. |

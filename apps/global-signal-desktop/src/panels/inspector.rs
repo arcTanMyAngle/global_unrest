@@ -735,6 +735,11 @@ impl App {
                 facts.push(format!("severity {sev:.2}"));
             }
             facts.push(format!("confidence {:.0}%", row.confidence * 100.0));
+            // Reporting breadth (GDELT NumSources and later Mentions), never
+            // a confirmation that the event happened.
+            if row.source == core_types::SourceId::Gdelt && row.outlets >= 2 {
+                facts.push(format!("reported by {} outlets", row.outlets));
+            }
             if !row.outlet_domains.is_empty() {
                 facts.push(row.outlet_domains.join(", "));
             }

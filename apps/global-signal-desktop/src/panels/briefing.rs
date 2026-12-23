@@ -267,16 +267,21 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.add_space(18.0);
                             ui.label(RichText::new(source_name(s.source)).small());
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {} · {}",
-                                    s.records,
-                                    record_noun(brief.family, s.records),
-                                    fmt_relative(s.latest_epoch_s, now)
-                                ))
-                                .small()
-                                .color(TEXT_DIM),
+                            let mut line = format!(
+                                "{} {} · {}",
+                                s.records,
+                                record_noun(brief.family, s.records),
+                                fmt_relative(s.latest_epoch_s, now)
                             );
+                            // Reporting breadth only: how many outlets carried
+                            // the record, never whether it is true.
+                            if s.multi_outlet > 0 {
+                                line.push_str(&format!(
+                                    " · {} reported by 2+ outlets",
+                                    s.multi_outlet
+                                ));
+                            }
+                            ui.label(RichText::new(line).small().color(TEXT_DIM));
                         });
                     }
                 });

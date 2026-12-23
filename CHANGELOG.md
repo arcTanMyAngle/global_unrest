@@ -17,6 +17,12 @@ project with no published crate API to stabilize against.
   latest report, per-source breakdown), a 28-day four-lane timeline, the
   regions named, and headlines grouped by family, newest first, each a link
   to its source labelled with outlet and source.
+- **Outlet counts for GDELT events.** The event ledger now says "reported by
+  N outlets" for a GDELT event two or more outlets carried, counting outlets
+  that mention it in later 15-minute windows (GDELT Mentions files), and a
+  place briefing's GDELT event line adds how many were reported by 2+
+  outlets. This is reporting breadth, not confirmation; only outlet names are
+  kept (no links, tone or text), and it changes no score.
 
 ### Changed
 

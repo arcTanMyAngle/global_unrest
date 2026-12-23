@@ -138,12 +138,15 @@ counted and advances the mark), the first timeout ends that sweep and the
 next one starts just past the stalled channel, the client sleeps through
 server flood waits of at most 5 s, and usernames resolve once per session
 rather than once per sweep. The connect and authorization check before the
-sweep are not yet bounded. GDELT Events/GKG dumps are read
+sweep are not yet bounded. GDELT Events/Mentions/GKG dumps are read
 from `storage.googleapis.com/data.gdeltproject.org`, not the host named in
 `lastupdate.txt`. Inside the GDELT lane's one cycle the legs run concurrently
 on the worker's current-thread runtime (`tokio::join!`): `lastupdate.txt` is
-read once and shared by the Events and GKG downloads, and the opt-in DOC query
-runs beside them, so the cycle takes as long as its slowest leg.
+read once and shared by the Events, Mentions and GKG downloads, and the opt-in
+DOC query runs beside them, so the cycle takes as long as its slowest leg.
+Mentions ride the same `IngestMsg::Loaded` batch; the UI queues
+`record_mentions` right after that batch's `ingest`, so the FIFO storage
+actor stores the events before the mentions that refer to them.
 
 ## Data flow and evidence boundaries
 

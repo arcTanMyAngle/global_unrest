@@ -161,6 +161,8 @@ pub(super) struct CycleReport {
     pub(super) events: Vec<GeoTemporalEvent>,
     pub(super) failures: Vec<IngestFailure>,
     pub(super) coverage: Vec<storage::CoverageWindow>,
+    /// GDELT Mentions (outlet breadth of stored events); empty elsewhere.
+    pub(super) mentions: Vec<storage::EventMention>,
 }
 
 /// One cycle of one source, borrowed from the worker's locals.
@@ -271,6 +273,7 @@ impl<'a> Lane<'a> {
             events,
             failures,
             coverage,
+            mentions,
         } = report;
         let records = events.len();
         let gdelt = self.id == SourceId::Gdelt;
@@ -297,11 +300,16 @@ impl<'a> Lane<'a> {
                 );
             }
         }
-        if !events.is_empty() || !failures.is_empty() || !coverage.is_empty() {
+        if !events.is_empty()
+            || !failures.is_empty()
+            || !coverage.is_empty()
+            || !mentions.is_empty()
+        {
             let _ = tx.send(IngestMsg::Loaded {
                 events,
                 failures,
                 coverage,
+                mentions,
                 origin,
             });
         }
@@ -416,6 +424,7 @@ async fn live_cycle<S: SignalSource>(
                 events,
                 failures,
                 coverage: Vec::new(),
+                mentions: Vec::new(),
             }
         }
         Err(e) => CycleReport {
@@ -430,6 +439,7 @@ async fn live_cycle<S: SignalSource>(
             events: Vec::new(),
             failures: Vec::new(),
             coverage: Vec::new(),
+            mentions: Vec::new(),
         },
     }
 }
@@ -452,21 +462,25 @@ fn cycle_detail(count: usize, noun: &str, partial: Option<&str>) -> String {
     }
 }
 
-/// What one GDELT leg (DOC, Events or GKG) contributed to a cycle.
+/// What one GDELT leg (DOC, Events, Mentions or GKG) contributed to a cycle.
 #[derive(Default)]
 struct LegOutput {
     events: Vec<GeoTemporalEvent>,
     failures: Vec<IngestFailure>,
     coverage: Vec<storage::CoverageWindow>,
+    mentions: Vec<storage::EventMention>,
     /// The leg's status-line label and error, when its fetch failed.
     error: Option<(&'static str, SourceError)>,
+    /// The leg adds no records of its own (Mentions), so its success alone
+    /// does not keep the source online when every record leg failed.
+    auxiliary: bool,
 }
 
 /// One GDELT cycle, as a [`CycleReport`] whose success cadence is the wait
 /// to the feed's next 15-minute slot.
 ///
-/// The legs run concurrently: the Events and (with `gkg-live`) GKG dumps
-/// share one read of `lastupdate.txt` and then download side by side from
+/// The legs run concurrently: the Events, Mentions and (with `gkg-live`) GKG
+/// dumps share one read of `lastupdate.txt` and then download side by side from
 /// Cloud Storage, while the opt-in DOC leg (`gdelt-doc-live`) talks to
 /// `api.gdeltproject.org`, whose TLS handshake alone takes 8–10 s. Run in
 /// sequence, the first markers waited on all of them.
@@ -523,9 +537,10 @@ async fn doc_leg(gdelt: &GdeltSource, now: DateTime<Utc>) -> LegOutput {
     out
 }
 
-/// The dump legs: read `lastupdate.txt` once, then fetch the Events export
-/// and, with `gkg-live`, the GKG file it names, concurrently. A failed
-/// pointer read fails both, reported as one `lastupdate` leg.
+/// The dump legs: read `lastupdate.txt` once, then fetch the Events export,
+/// the Mentions file and, with `gkg-live`, the GKG file it names,
+/// concurrently. A failed pointer read fails them all, reported as one
+/// `lastupdate` leg.
 async fn dump_legs(gdelt: &GdeltSource) -> Vec<LegOutput> {
     let refs = match gdelt.fetch_lastupdate().await {
         Ok(refs) => refs,
@@ -543,17 +558,21 @@ async fn dump_legs(gdelt: &GdeltSource) -> Vec<LegOutput> {
         }
     };
     let events = gdelt.fetch_events_from(&refs);
+    let mentions = gdelt.fetch_mentions_from(&refs);
     #[cfg(feature = "gkg-live")]
-    let (events, gkg) = tokio::join!(events, gdelt.fetch_gkg_from(&refs));
+    let (events, mentions, gkg) = tokio::join!(events, mentions, gdelt.fetch_gkg_from(&refs));
     #[cfg(not(feature = "gkg-live"))]
-    let events = events.await;
+    let (events, mentions) = tokio::join!(events, mentions);
 
-    let mut legs = vec![dump_leg(
-        gdelt,
-        source_gdelt::COVERAGE_PROVIDER_EVENTS,
-        "Events",
-        events,
-    )];
+    let mut legs = vec![
+        dump_leg(
+            gdelt,
+            source_gdelt::COVERAGE_PROVIDER_EVENTS,
+            "Events",
+            events,
+        ),
+        mentions_leg(mentions),
+    ];
     #[cfg(feature = "gkg-live")]
     legs.push(dump_leg(
         gdelt,
@@ -599,18 +618,55 @@ fn dump_leg(
     out
 }
 
-/// Fold the legs into one report. The source is degraded only when every leg
-/// failed; a cycle where some failed is `partial` and names them.
+/// The Mentions leg: which outlets mentioned which GDELT events in the
+/// newest window, keyed to stored event ids. Storage keeps only those of
+/// events it holds. No coverage row: Mentions adds no records of its own.
+fn mentions_leg(fetched: Result<Vec<source_gdelt::mentions::Mention>, SourceError>) -> LegOutput {
+    match fetched {
+        Ok(mentions) => LegOutput {
+            mentions: mentions
+                .into_iter()
+                .map(|m| storage::EventMention {
+                    event_id: core_types::event_id(SourceId::Gdelt, &m.global_event_id),
+                    outlet: m.outlet,
+                    seen_epoch_s: m.seen_epoch_s,
+                })
+                .collect(),
+            auxiliary: true,
+            ..LegOutput::default()
+        },
+        Err(e) => LegOutput {
+            failures: vec![fetch_failure(
+                "mentions",
+                &e,
+                source_gdelt::EVENTS_LASTUPDATE_URL.to_owned(),
+            )],
+            error: Some(("Mentions", e)),
+            auxiliary: true,
+            ..LegOutput::default()
+        },
+    }
+}
+
+/// Fold the legs into one report. The source is degraded only when every
+/// record leg failed (an auxiliary Mentions leg alone keeps nothing online);
+/// a cycle where some legs failed is `partial` and names them.
 fn finish_gdelt_cycle(now: DateTime<Utc>, legs: Vec<LegOutput>) -> CycleReport {
-    let attempted = legs.len();
+    let record_legs = legs.iter().filter(|l| !l.auxiliary).count();
+    let failed_record_legs = legs
+        .iter()
+        .filter(|l| !l.auxiliary && l.error.is_some())
+        .count();
     let mut events = Vec::new();
     let mut failures = Vec::new();
     let mut coverage = Vec::new();
+    let mut mentions = Vec::new();
     let mut errors = Vec::new();
     for leg in legs {
         events.extend(leg.events);
         failures.extend(leg.failures);
         coverage.extend(leg.coverage);
+        mentions.extend(leg.mentions);
         errors.extend(leg.error);
     }
 
@@ -627,7 +683,7 @@ fn finish_gdelt_cycle(now: DateTime<Utc>, legs: Vec<LegOutput>) -> CycleReport {
             format!("online · {} records fetched", events.len()),
             false,
         )
-    } else if errors.len() == attempted {
+    } else if failed_record_legs == record_legs {
         (
             Some(pick_backoff_error(errors)),
             format!("degraded — showing cached data · {summary}"),
@@ -652,6 +708,7 @@ fn finish_gdelt_cycle(now: DateTime<Utc>, legs: Vec<LegOutput>) -> CycleReport {
         events,
         failures,
         coverage,
+        mentions,
     }
 }
 
@@ -864,6 +921,47 @@ mod tests {
         let report = finish_gdelt_cycle(Utc::now(), vec![LegOutput::default()]);
         assert!(report.error.is_none() && !report.partial);
         assert_eq!(report.detail, "online · 0 records fetched");
+    }
+
+    #[test]
+    fn a_failed_mentions_leg_is_partial_and_named() {
+        let mentions = mentions_leg(Err(SourceError::Http("404 Not Found".into())));
+        assert!(mentions.auxiliary && mentions.mentions.is_empty());
+        assert_eq!(mentions.failures.len(), 1);
+        let report = finish_gdelt_cycle(Utc::now(), vec![LegOutput::default(), mentions]);
+        assert!(report.error.is_none());
+        assert!(report.partial);
+        assert!(
+            report
+                .detail
+                .ends_with("partial: Mentions: http error: 404 Not Found"),
+            "{}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn mentions_alone_do_not_keep_a_failed_cycle_online() {
+        let mentions = mentions_leg(Ok(vec![source_gdelt::mentions::Mention {
+            global_event_id: "1283471234".into(),
+            outlet: "example.com".into(),
+            seen_epoch_s: 1_780_000_000,
+        }]));
+        let report = finish_gdelt_cycle(
+            Utc::now(),
+            vec![
+                failed_leg("Events", SourceError::Http("503".into())),
+                mentions,
+            ],
+        );
+        assert!(report.error.is_some() && !report.partial);
+        assert!(report.detail.starts_with("degraded"), "{}", report.detail);
+        // The mentions still ride the batch, keyed to the stored event id.
+        assert_eq!(report.mentions.len(), 1);
+        assert_eq!(
+            report.mentions[0].event_id,
+            core_types::event_id(SourceId::Gdelt, "1283471234")
+        );
     }
 
     // ---- Scheduling under a fake clock -------------------------------------

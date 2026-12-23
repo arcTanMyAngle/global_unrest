@@ -51,8 +51,13 @@ pub const NE_COUNTRIES: &str =
 /// suffix is how this repo retires a value shape instead.
 const DISABLED_SOURCES_KEY: &str = "disabled_sources_v1";
 
-/// One normalized batch awaiting ingest (events + normalization failures).
-type Batch = (Vec<GeoTemporalEvent>, Vec<IngestFailure>);
+/// One normalized batch awaiting ingest: events, normalization failures, and
+/// the GDELT Mentions recorded right after those events are stored.
+type Batch = (
+    Vec<GeoTemporalEvent>,
+    Vec<IngestFailure>,
+    Vec<storage::EventMention>,
+);
 
 /// Buckets of reach `TimelineRange::Recent` keeps: 7 days of 6h buckets.
 const RECENT_REACH_BUCKETS: i64 = 7 * 4;

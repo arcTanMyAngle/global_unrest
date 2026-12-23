@@ -29,11 +29,14 @@ impl App {
                         events,
                         failures,
                         coverage,
+                        mentions,
                         origin,
                     }) => {
                         tracing::debug!(origin, events = events.len(), "batch queued for ingest");
                         self.stats.mark("batch_in");
-                        self.ingest_queue.push_back((events, failures));
+                        // Mentions travel with their batch: they are recorded
+                        // only after its events are (step 1b).
+                        self.ingest_queue.push_back((events, failures, mentions));
                         // Coverage is recorded independently of ingest: the
                         // ledger says "this window was fetched", whether or not
                         // its rows survived dedup (docs/ROADMAP.md § M9.1 A4).
@@ -107,14 +110,20 @@ impl App {
             if !matches!(self.phase, Phase::Ready) {
                 self.phase = Phase::Loading("storing events…".into());
             }
-            let (mut events, mut failures) = self.ingest_queue.pop_front().unwrap_or_default();
-            for (more_events, more_failures) in self.ingest_queue.drain(..) {
+            let (mut events, mut failures, mut mentions) =
+                self.ingest_queue.pop_front().unwrap_or_default();
+            for (more_events, more_failures, more_mentions) in self.ingest_queue.drain(..) {
                 self.stats.mark("batch_merged");
                 events.extend(more_events);
                 failures.extend(more_failures);
+                mentions.extend(more_mentions);
             }
             self.stats.note("ingest");
             self.pending_ingest = Some(self.store.ingest(events, failures));
+            // Queued behind the ingest on the FIFO actor, so the events these
+            // mention are stored first, and ahead of the refresh the ingest
+            // reply triggers, so that refresh sees them.
+            self.store.record_mentions(mentions);
             self.ingest_settle_at = None;
         } else if ingest_landed && self.pending_ingest.is_none() {
             // Before Ready nothing is on screen yet: refresh straight away.

@@ -155,6 +155,8 @@ pub enum IngestMsg {
         events: Vec<GeoTemporalEvent>,
         failures: Vec<IngestFailure>,
         coverage: Vec<storage::CoverageWindow>,
+        /// GDELT Mentions to record right after `events` are stored.
+        mentions: Vec<storage::EventMention>,
         origin: &'static str,
     },
     /// Updated live-source status.
@@ -766,6 +768,7 @@ mod tests {
             events: Vec::new(),
             failures: Vec::new(),
             coverage: Vec::new(),
+            mentions: Vec::new(),
         }
     }
 
