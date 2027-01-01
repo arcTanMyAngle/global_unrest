@@ -300,7 +300,7 @@ jobs:
         run: |
           rustup toolchain install --no-self-update
           rustc --version
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-deny@0.20.2
       - run: cargo deny --all-features check
